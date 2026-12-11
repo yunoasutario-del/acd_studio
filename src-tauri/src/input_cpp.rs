@@ -13,7 +13,6 @@ use serde::Serialize;
 
 pub const BEGIN: &str = "// 入力（AtCoder Studio）";
 pub const END: &str = "// 入力ここまで";
-const INDENT: &str = "    ";
 
 // 書き込んだ結果
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -291,11 +290,12 @@ fn block_edit(
         }
     }
     let function_indent = line_indent(text, tokens[function.name].start);
-    // 本体の文の行頭の空白に合わせる（文がない、または `{` と同じ行なら、関数の行の空白 + 4）
+    // 本体の文の行頭の空白に合わせる（文がない、または `{` と同じ行なら、関数の行の空白 + 1 段。
+    // 1 段はファイルの字下げに合わせて 2 か 4。小さな作業 1 の件 6）
     let indent = next
         .filter(|&k| text[tokens[function.open].end..tokens[k].start].contains('\n'))
         .map(|k| line_indent(text, tokens[k].start).to_string())
-        .unwrap_or_else(|| format!("{function_indent}{INDENT}"));
+        .unwrap_or_else(|| format!("{function_indent}{}", crate::input_gen::indent_unit(text)));
     let mut insert = format!("\n{indent}{}", block(lines, &indent));
     // `{}` のように、閉じかっこが同じ行に続くなら、改行して閉じる
     if !text[anchor..body_end].contains('\n') && text[anchor..body_end].trim().is_empty() {
@@ -493,6 +493,26 @@ mod tests {
             filled
                 .text
                 .starts_with("#define BLOCK { }\n// void solve() {\nvoid solve();\n")
+        );
+    }
+
+    // 2 マスのファイルで、中身のない関数に入れるときは 2 マス（小さな作業 1 の件 6。S1-06）。4 マスのファイルは今までどおり
+    #[test]
+    fn inserts_with_the_indent_unit_of_the_file() {
+        let text = "#include <bits/stdc++.h>\nusing namespace std;\n\nvoid solve() {}\n\nint main() {\n  solve();\n}\n";
+        let filled = fill(text, &lines(&["long long N;", "cin >> N;"]), None, false).unwrap();
+        assert_eq!(
+            filled.text,
+            "#include <bits/stdc++.h>\nusing namespace std;\n\nvoid solve() {\n  // 入力（AtCoder Studio）\n  long long N;\n  cin >> N;\n  // 入力ここまで\n}\n\nint main() {\n  solve();\n}\n"
+        );
+        let four = text.replace("\n  solve();", "\n    solve();");
+        let filled = fill(&four, &lines(&["long long N;"]), None, false).unwrap();
+        assert!(
+            filled
+                .text
+                .contains("void solve() {\n    // 入力（AtCoder Studio）\n    long long N;\n"),
+            "{}",
+            filled.text
         );
     }
 

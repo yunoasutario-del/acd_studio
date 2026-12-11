@@ -354,6 +354,18 @@ pub fn check_syntax(
     check_syntax_with(compiler, dir, source, syntax_args(settings), SYNTAX_LIMIT)
 }
 
+// 文法の確かめで g++ の標準入力に書く中身（小さな作業 1 の件 2）。Windows では CRLF を LF にそろえる
+// （MinGW の g++ は、CRLF の標準入力を読むと「cc1plus.exe: warning:  is shorter than expected」を出すため。
+// テキストのモードで読み、読めたバイト数がファイルの大きさより少なくなると見られる〔推測〕）。行の数は変わらない。
+// 提出するもの・利用者のファイルは変えない（この中身は g++ に渡すだけ。足す条件 b）。macOS などでは今までどおり
+fn syntax_input(source: &str) -> std::borrow::Cow<'_, str> {
+    #[cfg(windows)]
+    if source.contains("\r\n") {
+        return std::borrow::Cow::Owned(source.replace("\r\n", "\n"));
+    }
+    std::borrow::Cow::Borrowed(source)
+}
+
 // 展開したものは、パッケージの target/ に一時的なファイルとして書き、g++ の標準入力にする（`<stdin>` として読ませるので、
 // エラーの文にパスが出ない）。g++ は target/ で動かす（標準入力の `"…"` は今のフォルダから探されるので、ヘッダーのない所にする。
 // F10 の 9）。時間の上限を超えたら、process::run が子孫（cc1plus など）ごと止める
@@ -369,7 +381,7 @@ fn check_syntax_with(
     std::fs::create_dir_all(&work)
         .map_err(|error| format!("文法の確かめの場所（target/）を作れません：{error}"))?;
     let input = work.join(SYNTAX_INPUT);
-    std::fs::write(&input, source)
+    std::fs::write(&input, syntax_input(source).as_bytes())
         .map_err(|error| format!("文法の確かめのファイルを書けません：{error}"))?;
     let result = std::fs::File::open(&input)
         .map_err(|error| format!("文法の確かめのファイルを読めません：{error}"))
@@ -1562,5 +1574,52 @@ compilation terminated.
             .count();
         assert!(shown <= SYNTAX_LINES, "{shown} 行：{error}");
         assert!(!package.0.join("target").join(SYNTAX_INPUT).exists());
+        // 改行が CRLF のもの（小さな作業 1 の件 2。S1-02）：Windows の g++ が標準入力を読むときの
+        // 「is shorter than expected」を出さない。行番号は LF のときと同じ
+        let crlf = broken.replace('\n', "\r\n");
+        let error = check_syntax(&compiler, &package.0, &crlf, &settings).unwrap_err();
+        assert!(!error.contains("shorter than expected"), "{error}");
+        assert!(error.contains("<stdin>:1:"), "{error}");
+        assert!(error.contains("ほか "), "{error}");
+        let crlf_source = "int main() {\r\n    return 0;\r\n}\r\n";
+        assert_eq!(
+            check_syntax(&compiler, &package.0, crlf_source, &settings),
+            Ok(())
+        );
+        // 足す条件 b：提出するもの（展開したもの）と利用者のファイルは変えない
+        let crlf_user = source.replace('\n', "\r\n");
+        std::fs::write(package.0.join(SOURCE), &crlf_user).unwrap();
+        let bundled = crate::cpp_bundle::bundle(&package.0.join(SOURCE), &crlf_user, &places);
+        let submitted = bundled.source.clone();
+        assert!(submitted.contains("\r\n"), "{submitted:?}");
+        assert_eq!(
+            check_syntax(&compiler, &package.0, &bundled.source, &settings),
+            Ok(())
+        );
+        assert_eq!(bundled.source, submitted);
+        assert_eq!(
+            std::fs::read_to_string(package.0.join(SOURCE)).unwrap(),
+            crlf_user
+        );
+    }
+
+    // 文法の確かめで g++ に渡す中身（小さな作業 1 の件 2。足す条件 b）。Windows でだけ CRLF を LF にそろえ、
+    // 行の数は変えない。もとの文字列は変えない。macOS などでは今までどおり、そのまま渡す
+    #[test]
+    fn writes_syntax_input_with_lf_on_windows() {
+        let source = "int main() {\r\n    return 0;\r\n}\r\n// \r だけ\r";
+        let input = syntax_input(source);
+        assert_eq!(input.lines().count(), source.lines().count());
+        assert!(source.contains("\r\n"));
+        if cfg!(windows) {
+            assert_eq!(input, "int main() {\n    return 0;\n}\n// \r だけ\r");
+        } else {
+            assert_eq!(input, source);
+        }
+        // LF だけのものは、そのまま（写さない）
+        assert!(matches!(
+            syntax_input("int main() {}\n"),
+            std::borrow::Cow::Borrowed(_)
+        ));
     }
 }

@@ -3,6 +3,7 @@
 // その下に、このアプリを起動してから IDE で出した提出を新しい順に並べる（保存しない。履歴は「履歴」タブ）
 import type { ProblemId } from "../ipc/problem";
 import type { SessionView, SubmissionView, SubmitOutcome } from "../ipc/submit";
+import { judgeNoteFor } from "./judgeNote";
 import { IS_WINDOWS } from "./logLinks";
 import { logoutTitle } from "./sessionNote";
 
@@ -29,9 +30,6 @@ type Props = {
 export function upsertSubmission(list: SubmissionView[], view: SubmissionView): SubmissionView[] {
   return [...list.filter((item) => item.key !== view.key), view].sort((a, b) => b.key - a.key);
 }
-
-// 提出の前の検査の注意に添える出典（src-tauri/src/submit.rs の JUDGE_CRATES_NOTE と同じ）
-const JUDGE_CRATES_NOTE = "ジャッジのクレートは、AtCoder の 2025/10 版の言語の一覧（2026-10-14 に確認）のものです";
 
 // 例：20:12:05（手元の時刻）
 function formatClock(timeMs: number): string {
@@ -179,6 +177,8 @@ function NoticeView({
       : outcome.kind === "notLoggedIn"
         ? outcome.message
         : `送りませんでした：${outcome.reason}`;
+  // 出典の行は、Rust の提出の注意のときだけ（小さな作業 1 の件 3）
+  const judgeNote = judgeNoteFor(outcome.file);
   return (
     <div className="submit-notice failed">
       <div>{text}</div>
@@ -190,7 +190,7 @@ function NoticeView({
               <li key={warning}>{warning}</li>
             ))}
           </ul>
-          <div className="submit-meta">（{JUDGE_CRATES_NOTE}）</div>
+          {judgeNote !== null && <div className="submit-meta">（{judgeNote}）</div>}
         </>
       )}
       <div className="submit-actions">

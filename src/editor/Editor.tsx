@@ -5,6 +5,7 @@ import { EditorView, keymap } from "@codemirror/view";
 import { indentWithTab } from "@codemirror/commands";
 import { acceptCompletion } from "@codemirror/autocomplete";
 import { snippetCompletions } from "./snippets";
+import { detectIndentUnit } from "./indent";
 import { closeReferencePanel } from "@codemirror/lsp-client";
 import { cpp } from "@codemirror/lang-cpp";
 import { rustLanguage } from "@codemirror/lang-rust";
@@ -171,7 +172,7 @@ function languageOfPath(path: string | undefined): Language {
 // タブごとのエディタの状態を作る。拡張（色分け・キー割り当てなど）はすべてのタブで同じ。
 // Tab は、補完の一覧が出ていれば確定し、なければインデントする（⇧Tab は戻す）。basicSetup は Tab を割り当てず、
 // フォーカスが別のペインに移ってしまうため。エディタから出るには Esc の直後に Tab（D-127）。
-// インデントの幅は rustfmt と同じ 4 スペース。
+// インデントの幅（1 段）は、開いたときのファイルの字下げに合わせて 2 か 4 スペース。決まらなければ rustfmt と同じ 4（indent.ts。小さな作業 1 の件 6）。
 // LSP の拡張（Phase 3b-1）は空で入れておき、開いているタブにだけ付ける（lsp.ts）
 // readOnly なら、編集できない（作業領域の外のソースを開く、読み取り専用のタブ。D-133）。
 // ブレークポイントのガターは行番号の左に置く（basicSetup より前に入れる）。読み取り専用のタブには置かない（D-146 2.6）。
@@ -195,7 +196,7 @@ export function createEditorState(
         indentWithTab,
         { key: "Escape", run: closeReferencePanel },
       ]),
-      indentUnit.of("    "),
+      indentUnit.of(detectIndentUnit(text)),
       basicSetup,
       // 検索・置換などの画面の文字を日本語にする（Phase 4a 作業 5）
       japanesePhrases,

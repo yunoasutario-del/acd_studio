@@ -139,11 +139,16 @@ pub fn main_window_focused<R: Runtime>(app: &AppHandle<R>) -> bool {
 }
 
 // Windows の吹き出し（NOTIFYICONDATAW）の題と本文に入る、UTF-16 の数（終わりの 0 を除く）。
-// szInfoTitle は 64、szInfo は 256 の WCHAR（終わりの 0 を含む）
+// szInfoTitle は 64、szInfo は 256 の WCHAR（終わりの 0 を含む）。
+// 使うのは Windows の吹き出し（mod balloon）とテストだけなので、ほかの OS のビルドには入れない
+// （macOS の cargo clippy の dead_code の warning を出さないため。小さな作業 1 の件 4）
+#[cfg(any(windows, test))]
 pub const TITLE_UNITS: usize = 63;
+#[cfg(any(windows, test))]
 pub const BODY_UNITS: usize = 255;
 
 // text を UTF-16 にして、max_units 個までに切る（終わりの 0 は付けない）。サロゲートの対（絵文字など）は途中で割らず、入らなければ落とす
+#[cfg(any(windows, test))]
 pub fn utf16_truncate(text: &str, max_units: usize) -> Vec<u16> {
     let mut units = Vec::new();
     let mut buffer = [0u16; 2];

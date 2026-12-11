@@ -5,14 +5,13 @@
 // - テストケースが複数の問題は、main() にテストケースの数を読むコードを書く。main_loop（設定。D-197）なら、
 //   main() の直下の `solve()` を for にする
 // - Python の関数は字下げで決まるので、行ごとに読む：`def <名前>(…):` の行から、それより深く字下げした行（と空行）までを
-//   中身とする。字下げは中身の最初の行に合わせる（なければ 4 スペース）
+//   中身とする。字下げは中身の最初の行に合わせる（なければ、ファイルの字下げの 1 段。2 か 4。小さな作業 1 の件 6）
 // - 1 行で書いた def（`def main(): pass`）と、引数が複数行にわたる def は扱わない（見つからないものとする）
 
 use crate::input_cpp::Filled;
 
 pub const BEGIN: &str = "# 入力（AtCoder Studio）";
 pub const END: &str = "# 入力ここまで";
-const INDENT: &str = "    ";
 
 // 行の先頭の字下げ（空白とタブ）
 fn indent_of(line: &str) -> &str {
@@ -34,14 +33,29 @@ struct Function {
     end: usize,
 }
 
+// ファイルの字下げの 1 段（2 か 4。小さな作業 1 の件 6。input_gen.rs の indent_unit と同じ決まり）
+fn file_unit(lines: &[&str]) -> &'static str {
+    crate::input_gen::indent_unit(&lines.join("\n"))
+}
+
 impl Function {
-    // 中身の字下げ。中身の最初の空でない行に合わせる（なければ def の字下げ + 4 スペース）
+    // 中身の字下げ。中身の最初の空でない行に合わせる（なければ def の字下げ + 1 段）
     fn body_indent<'a>(&self, lines: &'a [&'a str]) -> String {
         lines[self.start..self.end]
             .iter()
             .find(|line| !is_blank(line))
             .map(|line| indent_of(line).to_string())
-            .unwrap_or_else(|| format!("{}{INDENT}", indent_of(lines[self.def])))
+            .unwrap_or_else(|| format!("{}{}", indent_of(lines[self.def]), file_unit(lines)))
+    }
+
+    // 1 段の字下げ。中身の字下げから def の字下げを除いたもの（決まらなければ、ファイルの字下げの 1 段）
+    fn step(&self, lines: &[&str]) -> String {
+        let indent = self.body_indent(lines);
+        indent
+            .strip_prefix(indent_of(lines[self.def]))
+            .filter(|unit| !unit.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| file_unit(lines).to_string())
     }
 }
 
@@ -76,10 +90,15 @@ fn find_fn(lines: &[&str], name: &str) -> Option<Function> {
 type Edit = (usize, usize, Vec<String>);
 
 // 関数の中身の目印の間を置き換える（なければ先頭に入れる。中身が pass だけなら、それと置き換える）。置き換えたなら true
+// 作ったコードの中の字下げ（for の中など。4 マス）は、関数の 1 段に合わせる（小さな作業 1 の件 6）
 fn block_edit(lines: &[&str], function: Function, code: &[String]) -> (Edit, bool) {
     let indent = function.body_indent(lines);
+    let step = function.step(lines);
     let mut block = vec![format!("{indent}{BEGIN}")];
-    block.extend(code.iter().map(|line| format!("{indent}{line}")));
+    block.extend(
+        code.iter()
+            .map(|line| format!("{indent}{}", crate::input_gen::reindent(line, &step))),
+    );
     block.push(format!("{indent}{END}"));
     let body = function.start..function.end;
     let begin = body.clone().find(|&i| lines[i].trim() == BEGIN);
@@ -161,10 +180,7 @@ pub fn fill(
                         ));
                     } else if let Some(call) = direct_solve_call(&lines, function) {
                         let indent = function.body_indent(&lines);
-                        let unit = indent
-                            .strip_prefix(indent_of(lines[function.def]))
-                            .filter(|unit| !unit.is_empty())
-                            .unwrap_or(INDENT);
+                        let unit = function.step(&lines);
                         edits.push((
                             call,
                             call + 1,
@@ -272,6 +288,35 @@ mod tests {
                 .contains("for _ in range(T): solve() を書いてください"),
             "{}",
             off.message
+        );
+    }
+
+    // 2 マスのファイル：作ったコードの中の字下げ（for の中）と、main() の for も 2 マス（小さな作業 1 の件 6。S1-06）
+    #[test]
+    fn writes_with_the_indent_unit_of_the_file() {
+        let text =
+            "def solve():\n  ans = 0\n  print(ans)\n\n\ndef main():\n  solve()\n\n\nmain()\n";
+        let solve = lines(&[
+            "N = int(input())",
+            "A = [0] * N",
+            "for i in range(N):",
+            "    A[i] = int(input())",
+        ]);
+        let main = lines(&["T = int(input())"]);
+        let filled = fill(text, &solve, Some(&main), true).unwrap();
+        assert_eq!(
+            filled.text,
+            "def solve():\n  # 入力（AtCoder Studio）\n  N = int(input())\n  A = [0] * N\n  for i in range(N):\n    A[i] = int(input())\n  # 入力ここまで\n  ans = 0\n  print(ans)\n\n\ndef main():\n  # 入力（AtCoder Studio）\n  T = int(input())\n  # 入力ここまで\n  for _ in range(T):\n    solve()\n\n\nmain()\n"
+        );
+        // 4 マスのファイルは今までどおり
+        let four = text.replace("\n  ", "\n    ");
+        let filled = fill(&four, &solve, None, false).unwrap();
+        assert!(
+            filled
+                .text
+                .contains("    for i in range(N):\n        A[i] = int(input())\n"),
+            "{}",
+            filled.text
         );
     }
 

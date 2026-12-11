@@ -1928,6 +1928,46 @@ fn python_line(targets: &[(String, Ty)]) -> Vec<String> {
 
 const INDENT: &str = "    ";
 
+// 書き込む先 text の字下げの 1 段（小さな作業 1 の件 6。画面の src/editor/indent.ts の detectIndentUnit と同じ決まり）。
+// 空白で始まる行（空白だけの行と、`*` で始まるブロックコメントの続きの行は見ない）の幅が、すべて 4 の倍数なら 4 マス、
+// すべて 2 の倍数なら 2 マス。それ以外・字下げのある行がない・タブで字下げした行があるときは、今までどおり 4 マス
+pub(crate) fn indent_unit(text: &str) -> &'static str {
+    let mut widths = Vec::new();
+    for line in text.lines() {
+        let rest = line.trim_start_matches([' ', '\t']);
+        let lead = &line[..line.len() - rest.len()];
+        if lead.is_empty() || rest.trim().is_empty() {
+            continue;
+        }
+        if lead.contains('\t') {
+            return INDENT;
+        }
+        if rest.starts_with('*') {
+            continue;
+        }
+        widths.push(lead.len());
+    }
+    if !widths.is_empty()
+        && widths.iter().any(|width| width % 4 != 0)
+        && widths.iter().all(|width| width % 2 == 0)
+    {
+        "  "
+    } else {
+        INDENT
+    }
+}
+
+// 作った行 line の頭の字下げ（4 マスずつ。作るコードは 4 マスで書く）を、1 段ずつ unit にする
+pub(crate) fn reindent(line: &str, unit: &str) -> String {
+    let mut rest = line;
+    let mut depth = 0;
+    while let Some(next) = rest.strip_prefix(INDENT) {
+        rest = next;
+        depth += 1;
+    }
+    format!("{}{rest}", unit.repeat(depth))
+}
+
 #[derive(Debug, Clone, PartialEq)]
 enum Lexeme {
     Ident(String),
@@ -2103,11 +2143,12 @@ fn input_edit(
     tokens: &[Token],
     function: (usize, usize, usize),
     lines: &[String],
+    unit: &str,
 ) -> (usize, usize, String, bool) {
     let (at, open, close) = function;
     if let Some((name, brace, end)) = find_input(tokens, open, close) {
         let base = line_indent(text, tokens[name].start);
-        let inner = format!("{base}{INDENT}");
+        let inner = format!("{base}{unit}");
         let body: Vec<String> = lines.iter().map(|line| format!("{inner}{line}")).collect();
         (
             tokens[brace].end,
@@ -2116,10 +2157,10 @@ fn input_edit(
             false,
         )
     } else {
-        let base = format!("{}{INDENT}", line_indent(text, tokens[at].start));
+        let base = format!("{}{unit}", line_indent(text, tokens[at].start));
         let body: Vec<String> = lines
             .iter()
-            .map(|line| format!("{base}{INDENT}{line}"))
+            .map(|line| format!("{base}{unit}{line}"))
             .collect();
         let position = tokens[open].end;
         (
@@ -2137,13 +2178,15 @@ fn input_edit(
 pub fn fill_template(text: &str, generated: &Generated, main_loop: bool) -> Result<String, String> {
     let tokens = tokens(text);
     let solve = find_fn(&tokens, "solve").ok_or_else(|| "fn solve が見つかりません".to_string())?;
-    let mut edits = vec![input_edit(text, &tokens, solve, &generated.solve)];
+    // 1 段の幅は、テンプレートの字下げに合わせる（2 か 4。小さな作業 1 の件 6）
+    let unit = indent_unit(text);
+    let mut edits = vec![input_edit(text, &tokens, solve, &generated.solve, unit)];
     if let Some(main_lines) = &generated.main
         && let Some(main) = find_fn(&tokens, "main")
     {
         let (_, open, close) = main;
         if main_loop {
-            edits.push(input_edit(text, &tokens, main, main_lines));
+            edits.push(input_edit(text, &tokens, main, main_lines, unit));
             let count = main_lines
                 .first()
                 .and_then(|line| line.split(':').next())
@@ -2174,14 +2217,14 @@ pub fn fill_template(text: &str, generated: &Generated, main_loop: bool) -> Resu
                     edits.push((
                         tokens[k].start,
                         tokens[k + 3].end,
-                        format!("for _ in 0..{count} {{\n{base}{INDENT}solve();\n{base}}}"),
+                        format!("for _ in 0..{count} {{\n{base}{unit}solve();\n{base}}}"),
                         false,
                     ));
                     break;
                 }
             }
         } else if find_input(&tokens, open, close).is_some() {
-            edits.push(input_edit(text, &tokens, main, main_lines));
+            edits.push(input_edit(text, &tokens, main, main_lines, unit));
         }
     }
     edits.sort_by_key(|edit| std::cmp::Reverse(edit.0));
@@ -2600,6 +2643,71 @@ mod tests {
             samples_matched: 0,
         };
         fill_template(text, &generated, main_loop).unwrap_or_else(|e| format!("ERR {e}"))
+    }
+
+    // 字下げの 1 段（小さな作業 1 の件 6。S1-06。画面の tests/indent.test.ts と同じ例）
+    #[test]
+    fn finds_the_indent_unit_of_the_file() {
+        let two = "#include <bits/stdc++.h>\nusing namespace std;\n\nint main() {\n  int n;\n  for (int i = 0; i < n; i++) {\n    cout << i;\n  }\n}\n";
+        assert_eq!(indent_unit(two), "  ");
+        assert_eq!(indent_unit(&two.replace('\n', "\r\n")), "  ");
+        let four =
+            "fn main() {\n    let n = 1;\n    if n > 0 {\n        println!(\"{n}\");\n    }\n}\n";
+        assert_eq!(indent_unit(four), "    ");
+        // ブロックコメントの続きの行（` * …`）は見ない
+        assert_eq!(
+            indent_unit("/**\n * 説明\n */\nint main() {\n  return 0;\n}\n"),
+            "  "
+        );
+        // 決まらないときは 4 マス（今までどおり）：字下げのある行がない・空・空白だけの行・タブ・奇数の幅
+        for text in [
+            "",
+            "int main() {}\n",
+            "def main():\n\n  \n",
+            "int main() {\n\treturn 0;\n}\n",
+            "int main() {\n  int a;\n\tint b;\n}\n",
+            "int main() {\n   int a;\n}\n",
+            "int main() {\n  int a;\n   int b;\n}\n",
+        ] {
+            assert_eq!(indent_unit(text), "    ", "{text:?}");
+        }
+    }
+
+    #[test]
+    fn reindents_generated_lines() {
+        assert_eq!(reindent("x = 1", "  "), "x = 1");
+        assert_eq!(reindent("    x = 1", "  "), "  x = 1");
+        assert_eq!(reindent("        x = 1", "  "), "    x = 1");
+        assert_eq!(reindent("    x = 1", "\t"), "\tx = 1");
+        assert_eq!(reindent("    x = 1", "    "), "    x = 1");
+        // 4 マスに満たない頭の空白はそのまま
+        assert_eq!(reindent("      x", "  "), "    x");
+        assert_eq!(reindent("  x", "  "), "  x");
+    }
+
+    // 2 マスのテンプレートには、2 マスで書き込む（小さな作業 1 の件 6。S1-06）
+    #[test]
+    fn fills_a_two_space_template_with_two_spaces() {
+        let template = "use proconio::input;\n\nfn solve() {\n  input! {\n    n: usize,\n  }\n  println!(\"{n}\");\n}\n\nfn main() {\n  solve();\n}\n";
+        assert_eq!(
+            fill(
+                template,
+                lines(&["h: usize,", "w: usize,"]),
+                Some(lines(&["t: usize,"])),
+                true,
+            ),
+            "use proconio::input;\n\nfn solve() {\n  input! {\n    h: usize,\n    w: usize,\n  }\n  println!(\"{n}\");\n}\n\nfn main() {\n  input! {\n    t: usize,\n  }\n  for _ in 0..t {\n    solve();\n  }\n}\n"
+        );
+        // input! がない 2 マスのテンプレート：fn の `{` の直後に 2 マスで入れる
+        assert_eq!(
+            fill(
+                "fn solve() {\n  let x = 1;\n}\n\nfn main() {\n  solve();\n}\n",
+                lines(&["n: usize,"]),
+                None,
+                false,
+            ),
+            "fn solve() {\n  input! {\n    n: usize,\n  }\n  let x = 1;\n}\n\nfn main() {\n  solve();\n}\n"
+        );
     }
 
     #[test]

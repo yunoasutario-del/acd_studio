@@ -5,13 +5,12 @@ import { isolateHistory } from "@codemirror/commands";
 import { ensureSyntaxTree } from "@codemirror/language";
 import type { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
+import { detectIndentUnit } from "./indent.ts";
 
 // 構文木の型（@lezer/common は直接の依存にしないので、@codemirror/language の戻り値から取る）
 type Tree = NonNullable<ReturnType<typeof ensureSyntaxTree>>;
 type SyntaxNode = Tree["topNode"];
 type InputMacro = { macro: SyntaxNode; open: SyntaxNode; close: SyntaxNode };
-
-const INDENT = "    ";
 
 export type ReplaceResult = { ok: boolean; message: string };
 
@@ -108,12 +107,18 @@ function indentAt(state: EditorState, pos: number) {
 
 type Change = { from: number; to?: number; insert: string };
 
-// fn の input! の中身を lines にする変更。input! がなければ、fn の `{` の直後に input! を入れる
-function changeFor(fn: SyntaxNode, state: EditorState, lines: string[]): { change: Change; inserted: boolean } | null {
+// fn の input! の中身を lines にする変更。input! がなければ、fn の `{` の直後に input! を入れる。
+// unit は 1 段の字下げ（ファイルの字下げに合わせて 2 か 4。小さな作業 1 の件 6）
+function changeFor(
+  fn: SyntaxNode,
+  state: EditorState,
+  lines: string[],
+  unit: string,
+): { change: Change; inserted: boolean } | null {
   const found = findInputMacro(fn, state);
   if (found) {
     const base = indentAt(state, found.macro.from);
-    const inner = base + INDENT;
+    const inner = base + unit;
     return {
       change: {
         from: found.open.to,
@@ -127,8 +132,8 @@ function changeFor(fn: SyntaxNode, state: EditorState, lines: string[]): { chang
   if (!open || open.name !== "{") {
     return null;
   }
-  const base = indentAt(state, fn.from) + INDENT;
-  const body = lines.map((line) => base + INDENT + line).join("\n");
+  const base = indentAt(state, fn.from) + unit;
+  const body = lines.map((line) => base + unit + line).join("\n");
   return { change: { from: open.to, insert: `\n${base}input! {\n${body}\n${base}}` }, inserted: true };
 }
 
@@ -152,7 +157,8 @@ export function planInputMacros(
   if (!solveFn) {
     return { ok: false, message: "fn solve が見つかりません。「コピー」で写して貼ってください" };
   }
-  const solveChange = changeFor(solveFn, state, solve);
+  const unit = detectIndentUnit(state.doc.toString());
+  const solveChange = changeFor(solveFn, state, solve, unit);
   if (!solveChange) {
     return { ok: false, message: "fn solve の中身を読めません。「コピー」で写して貼ってください" };
   }
@@ -166,7 +172,7 @@ export function planInputMacros(
     if (!mainFn) {
       messages.push(`fn main が見つからないので、main() は変えていません`);
     } else {
-      const inputChange = changeFor(mainFn, state, main);
+      const inputChange = changeFor(mainFn, state, main, unit);
       if (inputChange) {
         changes.push(inputChange.change);
       }
@@ -179,7 +185,7 @@ export function planInputMacros(
         changes.push({
           from: call.direct.from,
           to: call.direct.to,
-          insert: `for _ in 0..${count} {\n${base}${INDENT}solve();\n${base}}`,
+          insert: `for _ in 0..${count} {\n${base}${unit}solve();\n${base}}`,
         });
         messages.push(`${didInput}。main() の solve(); を for _ in 0..${count} にしました`);
       } else if (call.anywhere) {
@@ -190,7 +196,7 @@ export function planInputMacros(
     }
   } else if (main) {
     const mainFn = findFunction(tree, state, "main");
-    const mainChange = mainFn && findInputMacro(mainFn, state) ? changeFor(mainFn, state, main) : null;
+    const mainChange = mainFn && findInputMacro(mainFn, state) ? changeFor(mainFn, state, main, unit) : null;
     if (mainChange) {
       changes.push(mainChange.change);
       messages.push(

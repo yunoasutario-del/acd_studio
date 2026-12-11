@@ -38,6 +38,7 @@ import { sanitizeDocHTML } from "./sanitize";
 import { isCppPath, isPythonPath } from "./language";
 import { toOutline, type OutlineNode } from "./breadcrumbTrail";
 import { exitReport } from "./lspExit";
+import { filterServerMessage } from "./lspFilter";
 
 // 開いているファイルを言語サーバーにつないだ合図。パンくずリストが記号を聞き直す（Phase 18 作業 2。D-216）
 export const ATTACHED_EVENT = "lsp-attached";
@@ -252,11 +253,14 @@ function connectionFor(channel: Channel<LspEvent>, server: string): Connection {
   };
   channel.onmessage = (event) => {
     switch (event.kind) {
-      case "message":
+      case "message": {
+        // clangd の「使っていない #include」の知らせは除いてから渡す（小さな作業 1 の件 7。lspFilter.ts）
+        const text = filterServerMessage(connection.server, event.text);
         for (const handler of handlers) {
-          handler(event.text);
+          handler(text);
         }
         break;
+      }
       case "log":
         console.log(tagFor(connection.server), event.text);
         if (event.text === `${connection.server}${EXIT_LOG}`) {

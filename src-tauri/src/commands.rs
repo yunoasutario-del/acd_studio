@@ -8,7 +8,9 @@ use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tauri::{AppHandle, Manager, State};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use tauri_plugin_dialog::{
+    DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
+};
 
 use crate::atcoder_problems;
 use crate::cpp::{self, CppSettings};
@@ -2237,6 +2239,28 @@ pub enum SaveSettingsOutcome {
     Cancelled,
 }
 
+// 提出の確認のダイアログを省く設定にするときの、OS の確認のボタン（D-162。小さな作業 1 の件 1）。
+// tauri-plugin-dialog 2.8.3 では既定のボタンを選べず、いつも 1 つ目が既定（Enter）になる。
+// また、Cancel で閉じた（Windows では Esc・×）ときは、最後のボタンを押したことにして返す。
+// そのため 3 つのボタンにして、1 つ目（既定）を「省かない」、最後（Esc・×）を「キャンセル」にし、「省く」は 2 つ目に置く
+const KEEP_CONFIRM: &str = "省かない";
+const SKIP_CONFIRM: &str = "省く";
+const CANCEL_CONFIRM: &str = "キャンセル";
+
+fn skip_confirm_buttons() -> MessageDialogButtons {
+    MessageDialogButtons::YesNoCancelCustom(
+        KEEP_CONFIRM.to_string(),
+        SKIP_CONFIRM.to_string(),
+        CANCEL_CONFIRM.to_string(),
+    )
+}
+
+// OS の確認の結果が「省く」か。「省く」の文字とぴったり同じときだけ（足す条件 a）。
+// 「省かない」「キャンセル」・閉じたときは、今までの「キャンセル」と同じ（何も保存しない）
+fn skip_confirmed(result: &MessageDialogResult) -> bool {
+    matches!(result, MessageDialogResult::Custom(label) if label == SKIP_CONFIRM)
+}
+
 // 設定の画面の保存（作業 6b。D-159）。提出の確認のダイアログを省く設定（submit.confirmDialog を false）に
 // 変えるときは、OS のダイアログで確かめる（D-162。画面だけでは省くようにできない）。
 // async のコマンドはメインスレッドの外で動くので、確認の画面を待ってもメインスレッドは止まらない。
@@ -2278,19 +2302,17 @@ pub async fn save_settings(
     let notify_before = storage::notify_settings(&dir);
     let notify = notify.unwrap_or(notify_before);
     if storage::submit_settings(&dir).confirm_dialog && !submit.confirm_dialog {
-        let confirmed = app
+        let result = app
             .dialog()
             .message(
                 "提出の確認のダイアログを省くようにしますか？\n\n提出の前のサンプルテストが、今のソースですべて AC で、提出の前の検査の注意がないときだけ、確認せずに AtCoder に送ります。サンプルがない問題などでは、今までどおり確認します。",
             )
             .title("提出の確認")
             .kind(MessageDialogKind::Warning)
-            .buttons(MessageDialogButtons::OkCancelCustom(
-                "省く".to_string(),
-                "キャンセル".to_string(),
-            ))
-            .blocking_show();
-        if !confirmed {
+            .buttons(skip_confirm_buttons())
+            .blocking_show_with_result();
+        // 「省く」のときだけ進む。「省かない」「キャンセル」・閉じたときは、何も保存しない
+        if !skip_confirmed(&result) {
             return Ok(SaveSettingsOutcome::Cancelled);
         }
         // ダイアログを待つ間に外で変わっていれば書かない
@@ -2368,6 +2390,58 @@ pub fn cancel_close(closing: State<'_, crate::Closing>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ボタンの文字（OS のダイアログでの並びの順）
+    fn labels(buttons: &MessageDialogButtons) -> Vec<String> {
+        match buttons {
+            MessageDialogButtons::OkCustom(ok) => vec![ok.clone()],
+            MessageDialogButtons::OkCancelCustom(ok, cancel) => vec![ok.clone(), cancel.clone()],
+            MessageDialogButtons::YesNoCancelCustom(yes, no, cancel) => {
+                vec![yes.clone(), no.clone(), cancel.clone()]
+            }
+            other => panic!("文字を決めていないボタン：{other:?}"),
+        }
+    }
+
+    // ダイアログを Cancel で閉じた（Windows では Esc・×）ときに、tauri-plugin-dialog 2.8.3 が返す結果。
+    // プラグインは、最後のボタン（キャンセルの位置）を押したことにして返す（desktop.rs の show_message_dialog）
+    fn closed_result(buttons: &MessageDialogButtons) -> MessageDialogResult {
+        match buttons {
+            MessageDialogButtons::OkCancelCustom(_, cancel)
+            | MessageDialogButtons::YesNoCancelCustom(_, _, cancel) => {
+                MessageDialogResult::Custom(cancel.clone())
+            }
+            _ => MessageDialogResult::Cancel,
+        }
+    }
+
+    // 提出の確認を省く設定にするときの OS の確認（小さな作業 1 の件 1。S1-01・足す条件 a）。
+    // 既定（1 つ目。Enter）は「省かない」、Esc・× は 3 つ目の「キャンセル」。省くのは「省く」とぴったり同じときだけ
+    #[test]
+    fn skips_confirmations_only_with_the_skip_button() {
+        let buttons = skip_confirm_buttons();
+        assert_eq!(labels(&buttons), ["省かない", "省く", "キャンセル"]);
+        let pressed = |label: &str| MessageDialogResult::Custom(label.to_string());
+        // Enter（既定の 1 つ目）・Esc・× では省かない
+        assert!(!skip_confirmed(&pressed(&labels(&buttons)[0])));
+        assert!(!skip_confirmed(&closed_result(&buttons)));
+        assert_eq!(closed_result(&buttons), pressed("キャンセル"));
+        // 「省く」のときだけ省く
+        assert!(skip_confirmed(&pressed("省く")));
+        assert!(!skip_confirmed(&pressed("キャンセル")));
+        assert!(!skip_confirmed(&pressed("省かない")));
+        assert!(!skip_confirmed(&pressed("省く ")));
+        assert!(!skip_confirmed(&pressed("")));
+        // 文字のない結果（OS の既定の文字のボタン・閉じたとき）でも省かない
+        for result in [
+            MessageDialogResult::Ok,
+            MessageDialogResult::Yes,
+            MessageDialogResult::No,
+            MessageDialogResult::Cancel,
+        ] {
+            assert!(!skip_confirmed(&result), "{result:?}");
+        }
+    }
 
     // 画面から呼ぶコマンドが、lib.rs の登録・build.rs の一覧・capability の許可（D-055）の 3 か所でそろっている（Phase 22。
     // 元の版は Phase 22 作業 1 で、build.rs と capability に足し忘れて画面から呼べなかったので、このテストを足した）
