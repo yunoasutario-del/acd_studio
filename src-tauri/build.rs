@@ -55,6 +55,8 @@ fn main() {
             "load_problem_images",
             "problem_difficulties",
             "past_problems",
+            "problem_marks",
+            "set_problem_mark",
             "load_task_list",
             "open_problem_page",
             "open_editorial_page",

@@ -58,6 +58,8 @@
     "allow-load-problem-images",
     "allow-problem-difficulties",
     "allow-past-problems",
+    "allow-problem-marks",
+    "allow-set-problem-mark",
     "allow-load-task-list",
     "allow-open-problem-page",
     "allow-open-editorial-page",
