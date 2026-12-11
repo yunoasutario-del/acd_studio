@@ -18,6 +18,8 @@ import {
 import { describeSaved } from "./savedNotice";
 import { problemDifficulties, type Difficulty } from "../ipc/atcoderProblems";
 import { difficultyLabel, EXPERIMENTAL_TIP, PROBLEMS_TIP } from "../past/difficulty";
+import { markOf } from "../past/pastTab";
+import type { Marks, Solved } from "../ipc/problemMarks";
 import { ratingColor } from "../sidebar/standingsView";
 import { FAILED_NOTE, planFills, SLOT_CLASS, type ImageView } from "./problemImages";
 import { createProblemPackage, describePackage, mainFile } from "../ipc/scaffold";
@@ -229,7 +231,25 @@ type Props = {
   onPackageCreated: (main: string) => void;
   // 見出しの行に出すボタンと、main() に for まで書くか（Phase 15 作業 3。D-196・D-197）
   settings: ProblemSettings;
+  // 自力・解説の記録（Phase 33。D-257）。App.tsx が 1 か所に持つ
+  marks: MarkState;
+  // 「自力」「解説」を押した（problem は問題 ID）
+  onMark: (problem: string, pressed: Solved) => void;
 };
+
+// 自力・解説の記録の、画面での状態（App.tsx が持つ）。marks は読めていなければ null。busy は保存している間。
+// error は読めない・保存できなかったときの知らせ（記録は前のまま。16 章の足す条件 a）
+export type MarkState = {
+  marks: Marks | null;
+  busy: boolean;
+  error: string | null;
+};
+
+// 制限の行の下の切り替え（Phase 33）
+const MARK_BUTTONS: { solved: Solved; label: string; tip: string }[] = [
+  { solved: "self", label: "自力", tip: "自力で AC した（する）問題として記録します" },
+  { solved: "editorial", label: "解説", tip: "解説を見て AC した（する）問題として記録します" },
+];
 
 function ProblemPane({
   id,
@@ -239,6 +259,8 @@ function ProblemPane({
   canCreate,
   onPackageCreated,
   settings,
+  marks,
+  onMark,
 }: Props) {
   const [state, setState] = useState<State>({ kind: "none" });
   // 「サンプルを保存」の結果の知らせ
@@ -604,6 +626,31 @@ function ProblemPane({
                   </span>
                 </>
               )}
+            </div>
+            {/* 自力・解説の記録（Phase 33。元の版の D-257）。制限の行の下に右寄せ。どの問題にも付けられる。
+                押すとその記録、押されているものをもう一度押すと記録なし。記録を読めていないとき・保存している間は押せない */}
+            <div className="problem-marks" role="group" aria-label="自力・解説の記録">
+              {marks.error && (
+                <span className="problem-marks-error" role="alert">
+                  {marks.error}
+                </span>
+              )}
+              {MARK_BUTTONS.map(({ solved, label, tip }) => {
+                const pressed = marks.marks !== null && markOf(marks.marks, state.problem.task) === solved;
+                return (
+                  <button
+                    key={solved}
+                    type="button"
+                    className={`problem-mark ${pressed ? "pressed" : ""}`}
+                    aria-pressed={pressed}
+                    disabled={marks.marks === null || marks.busy}
+                    title={pressed ? `${tip}（もう一度押すと外します）` : tip}
+                    onClick={() => onMark(state.problem.task, solved)}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
             </div>
           </div>
           {notice && <div className="problem-notice">{notice}</div>}
