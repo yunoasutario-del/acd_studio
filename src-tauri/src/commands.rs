@@ -26,6 +26,7 @@ use crate::input_py;
 use crate::language::{LangSettings, Language};
 use crate::lsp::{self, LspControl, LspEvent, Started};
 use crate::problem::{self, ProblemId};
+use crate::problem_marks;
 use crate::python::{Interpreter, PythonSettings};
 use crate::python_bundle;
 use crate::run::{self, LogKind, RunControl, RunEvent};
@@ -1269,6 +1270,45 @@ pub async fn past_problems(
     .map_err(|_| "過去問の表を読み込めません".to_string())?
 }
 
+// 自力・解説の記録（Phase 33。元の版の D-257。docs/windows-features-plan.md 16 章）。全部の記録を返す。
+// 読むだけで、ファイルがなくても作らない（足す条件 b）。読めず退避したときは、1 回だけ知らせる
+#[tauri::command]
+pub async fn problem_marks(app: AppHandle) -> Result<problem_marks::Marks, String> {
+    ensure_primary(&app)?;
+    let marks = problem_marks::marks(&app_dir(&app)?);
+    notify_problem_marks_broken(&app);
+    marks
+}
+
+// problem の記録を solved（self・editorial。null なら外す）にし、変えたあとの全部を返す。
+// 読めない・書けないときはエラーを返し、ファイルは今のまま（足す条件 a）
+#[tauri::command]
+pub async fn set_problem_mark(
+    problem: String,
+    solved: Option<problem_marks::Solved>,
+    app: AppHandle,
+) -> Result<problem_marks::Marks, String> {
+    ensure_primary(&app)?;
+    let marks = problem_marks::set_mark(&app_dir(&app)?, &problem, solved);
+    notify_problem_marks_broken(&app);
+    marks
+}
+
+// problem-marks.json を読めず退避していたら、1 回だけ知らせる（problem_marks・set_problem_mark のどちらで起きても。足す条件 d）。
+// async のコマンドはメインスレッドの外で動くので、画面を待ってもメインスレッドは止まらない
+fn notify_problem_marks_broken(app: &AppHandle) {
+    if let Some(backup) = problem_marks::take_broken() {
+        app.dialog()
+            .message(format!(
+                "自力・解説の記録（problem-marks.json）を読めなかったので、別の名前で退避し、記録なしで始めました。\n退避先：\n{}",
+                backup.to_string_lossy()
+            ))
+            .title("自力・解説の記録")
+            .kind(MessageDialogKind::Warning)
+            .blocking_show();
+    }
+}
+
 // コンテストの問題の一覧（選択欄。D-117）。保存してあればそれを使う（D-111）
 #[tauri::command]
 pub async fn load_task_list(
@@ -2492,6 +2532,9 @@ mod tests {
         assert!(registered.contains("open_python_library_folder"));
         // Phase 31 で足したもの
         assert!(registered.contains("contest_standings"));
+        // Phase 33 で足したもの
+        assert!(registered.contains("problem_marks"));
+        assert!(registered.contains("set_problem_mark"));
     }
 
     // Phase 23（AC23-08。F7）：画像を取得するのは load_problem_images だけ。問題を作る処理（scaffold.rs と、

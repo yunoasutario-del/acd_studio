@@ -36,17 +36,20 @@ pub struct ProblemId {
     pub task: String,
 }
 
+// コンテスト・問題の ID の形。URL やファイル名に使うので、英小文字・数字・`_`・`-` だけを許す（64 字まで）。
+// 自力・解説の記録の問題 ID の確かめにも使う（Phase 33。F19 の 3）
+pub fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+}
+
 impl ProblemId {
-    // URL やファイル名に使うので、英小文字・数字・`_`・`-` だけを許す
+    // URL やファイル名に使うので、英小文字・数字・`_`・`-` だけを許す（valid_id）
     pub fn new(contest: &str, task: &str) -> Result<Self, String> {
-        let valid = |id: &str| {
-            !id.is_empty()
-                && id.len() <= 64
-                && id
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
-        };
-        if !valid(contest) || !valid(task) {
+        if !valid_id(contest) || !valid_id(task) {
             return Err("コンテスト・問題の ID が正しくありません".to_string());
         }
         Ok(ProblemId {
@@ -1238,6 +1241,25 @@ mod tests {
         assert!(ProblemId::new("abc430", "../x").is_err());
         assert!(ProblemId::new("ABC430", "abc430_a").is_err());
         assert!(ProblemId::new("", "abc430_a").is_err());
+    }
+
+    // ID の形の決まり（Phase 33 で ProblemId::new から分けた。F19 の 3）
+    #[test]
+    fn valid_id_accepts_only_simple_ids() {
+        for good in ["abc430_a", "arc058_a", "abc-x_1", &"a".repeat(64)] {
+            assert!(valid_id(good), "{good}");
+        }
+        for bad in [
+            "",
+            "../x",
+            "ABC430_A",
+            "abc430 a",
+            "abc430/a",
+            "ａｂｃ",
+            &"a".repeat(65),
+        ] {
+            assert!(!valid_id(bad), "{bad}");
+        }
     }
 
     #[test]

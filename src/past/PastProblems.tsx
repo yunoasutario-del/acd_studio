@@ -1,19 +1,22 @@
 // 中央の「過去問」のタブの中身（Phase 24。元の版の D-242。docs/windows-features-plan.md 7 章）。
 // ABC・ARC・AGC を切り替えると、行はコンテスト（新しい順）、列は問題の記号の表を出す。
-// ますは diff（AtCoder のレートの色）。AC は緑、提出したが AC していないものは黄。ますを押すと、その問題を問題文の欄に出す。
+// ますは diff（AtCoder のレートの色）。AC は緑（「解説」と記録した AC は紫。Phase 33）、提出したが AC していないものは黄。ますを押すと、その問題を問題文の欄に出す。
 // 読むのは、タブを開いたとき・表の種類を替えたとき（Rust 側が 24 時間・1 分を見て、読まずに保存を使うこともある）と「更新」だけ
 import { useEffect, useRef, useState } from "react";
 import type { ProblemId } from "../ipc/problem";
 import { pastProblems, type PastCategory, type PastView } from "../ipc/atcoderProblems";
+import type { Marks } from "../ipc/problemMarks";
 import { ratingColor } from "../sidebar/standingsView";
-import { cellClass, cellText, cellTitle, countText, PAST_CATEGORIES, sourceText } from "./pastTab";
+import { cellClass, cellText, cellTitle, countText, markOf, PAST_CATEGORIES, sourceText } from "./pastTab";
 
 type Props = {
   // 押したますの問題を、問題文の欄に出す（フォルダの問題と結び付いていれば、結び付きを外す）
   onSelectProblem: (id: ProblemId) => void;
+  // 自力・解説の記録（Phase 33。App.tsx が 1 か所に持つ。変わったら表を読み直さずに出し直す）
+  marks: Marks;
 };
 
-function PastProblems({ onSelectProblem }: Props) {
+function PastProblems({ onSelectProblem, marks }: Props) {
   const [category, setCategory] = useState<PastCategory>("abc");
   const [view, setView] = useState<PastView | null>(null);
   const [loading, setLoading] = useState(false);
@@ -67,7 +70,7 @@ function PastProblems({ onSelectProblem }: Props) {
         <button type="button" className="past-refresh" disabled={loading} onClick={() => void read(category, true)}>
           更新
         </button>
-        {shown && <span className="past-count">{countText(shown)}</span>}
+        {shown && <span className="past-count">{countText(shown, marks)}</span>}
         <span className="past-meta">{loading ? "読んでいます…" : shown ? sourceText(shown) : ""}</span>
       </div>
       {error && (
@@ -102,11 +105,11 @@ function PastProblems({ onSelectProblem }: Props) {
                   </th>
                   {row.cells.map((cell, index) =>
                     cell ? (
-                      <td key={shown.columns[index]} className={`past-cell ${cellClass(cell)}`}>
+                      <td key={shown.columns[index]} className={`past-cell ${cellClass(cell, markOf(marks, cell.problem))}`}>
                         <button
                           type="button"
                           className="past-cell-button"
-                          title={cellTitle(cell, showStatus)}
+                          title={cellTitle(cell, showStatus, markOf(marks, cell.problem))}
                           style={cell.difficulty ? { color: ratingColor(cell.difficulty.value) } : undefined}
                           onClick={() => onSelectProblem({ contest: row.contest, task: cell.problem })}
                         >

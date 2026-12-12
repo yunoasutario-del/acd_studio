@@ -1884,6 +1884,47 @@ button.breadcrumb:focus-visible {
   color: var(--fg-secondary);
 }
 
+/* 自力・解説の記録の切り替え（Phase 33。元の版の D-257）。制限の行の下に右寄せ（制限の行の右端では下の線に重なったため。元の版と同じ） */
+.problem-marks {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.problem-mark {
+  padding: 1px 10px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: none;
+  color: var(--fg-secondary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.problem-mark:hover:not(:disabled) {
+  color: var(--fg-default);
+  border-color: var(--fg-muted);
+}
+
+/* 押されている記録。色は過去問の表と同じ（自力は緑・解説は紫）にはせず、押されていることだけを見せる */
+.problem-mark.pressed {
+  border-color: var(--accent-focus);
+  background: var(--bg-list-selected);
+  color: var(--fg-strong);
+}
+
+.problem-mark:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.problem-marks-error {
+  color: var(--lens-error);
+}
+
 .problem-statement {
   line-height: 1.6;
 }
@@ -2967,6 +3008,11 @@ body.hide-breadcrumbs .breadcrumbs {
 
 .past-tried {
   background: rgba(240, 173, 78, 0.3);
+}
+
+/* AC のうち「解説」と記録した問題（解説 AC）は紫（Phase 33。元の版の D-257。緑・黄と色相を離す。CP3 で見分けられるかを見る） */
+.past-editorial {
+  background: rgba(150, 100, 220, 0.35);
 }
 
 /* 設定1の右上のリンク（「JSON で開く」「設定2で開く」。Phase 26） */

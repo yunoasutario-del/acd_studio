@@ -93,7 +93,9 @@ import {
   type Target,
 } from "./ipc/workspace";
 import BottomPanel, { type PanelTab } from "./panels/BottomPanel";
-import ProblemPane from "./panels/ProblemPane";
+import ProblemPane, { type MarkState } from "./panels/ProblemPane";
+import { problemMarks, setProblemMark, type Solved } from "./ipc/problemMarks";
+import { markOf, nextMark } from "./past/pastTab";
 import ProblemSelector from "./panels/ProblemSelector";
 import {
   addTestCase,
@@ -435,6 +437,11 @@ function App() {
   const [testNotice, setTestNotice] = useState<string | null>(null);
   // 今の作業領域の実行履歴（新しい順。Phase 4a 作業 4。D-137）。作業領域を開いていなければ null
   const [history, setHistory] = useState<HistoryEntry[] | null>(null);
+  // 自力・解説の記録（Phase 33。元の版の D-257。docs/windows-features-plan.md 16 章）。画面ではここ 1 か所に持ち、
+  // 問題文の欄と過去問の表に渡す。変えたら set_problem_mark の結果で置き換える（表は読み直さない）
+  const [markState, setMarkState] = useState<MarkState>({ marks: null, busy: false, error: null });
+  // 保存している間は次を受け付けない（ボタンを押せなくする前の、続けての押下も止める。16 章の足す条件 e）
+  const markSaving = useRef(false);
   // エラー一覧・実行ログの場所へ移る要求（Editor に渡す）
   const [reveal, setReveal] = useState<Reveal | null>(null);
   const revealSeq = useRef(0);
@@ -526,6 +533,43 @@ function App() {
       setProblemChoice(target.package, id).catch((e) => showError(String(e)));
     }
   }
+  // 起動したときに、自力・解説の記録を読む（読めず退避したときは、Rust 側が 1 回だけ知らせる）
+  useEffect(() => {
+    let cancelled = false;
+    problemMarks()
+      .then((marks) => {
+        if (!cancelled) {
+          setMarkState((state) => ({ ...state, marks, error: null }));
+        }
+      })
+      .catch((e) => {
+        if (!cancelled) {
+          setMarkState((state) => ({ ...state, error: `自力・解説の記録を読めません：${String(e)}` }));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // 問題文の欄の「自力」「解説」を押した。保存できなければ、画面の記録は前のまま（16 章の足す条件 a）
+  async function handleMark(problem: string, pressed: Solved) {
+    const marks = markState.marks;
+    if (markSaving.current || marks === null) {
+      return;
+    }
+    markSaving.current = true;
+    setMarkState((state) => ({ ...state, busy: true, error: null }));
+    try {
+      const saved = await setProblemMark(problem, nextMark(markOf(marks, problem), pressed));
+      setMarkState({ marks: saved, busy: false, error: null });
+    } catch (e) {
+      setMarkState((state) => ({ ...state, busy: false, error: `記録を保存できません：${String(e)}` }));
+    } finally {
+      markSaving.current = false;
+    }
+  }
+
   // サイドバーの「コンテスト」で問題を押した（Phase 18 作業 4。D-218）。フォルダから決まった問題と紐付いているときは、
   // 選択欄の「紐付けを外す」と同じく、紐付けを外してその問題を出す（D-178）
   function showProblem(id: ProblemId) {
@@ -1973,7 +2017,7 @@ function App() {
           {centerTabs.past && (
             <div className="past-pane" hidden={centerTabs.active !== "past"}>
               <PaneBoundary name="過去問">
-                <PastProblems onSelectProblem={showProblem} />
+                <PastProblems onSelectProblem={showProblem} marks={markState.marks ?? {}} />
               </PaneBoundary>
             </div>
           )}
@@ -2084,6 +2128,8 @@ function App() {
             canCreate={folderProblem === null || unlinked}
             onPackageCreated={handlePackagesCreated}
             settings={problemSettings}
+            marks={markState}
+            onMark={(problem, pressed) => void handleMark(problem, pressed)}
           />
           </PaneBoundary>
         </section>
