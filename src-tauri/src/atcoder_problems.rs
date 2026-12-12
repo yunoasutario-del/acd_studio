@@ -892,6 +892,106 @@ pub fn past_view(
     }
 }
 
+// ---- 解き直しの一覧（Phase 34。元の版の D-258 と D-263 の追記。docs/windows-features-plan.md 17 章） ----
+
+// 一度に調べる問題の数の上限
+const MAX_RETRY_PROBLEMS: usize = 2000;
+
+// 問題の場所（コンテストと、その中の記号）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RetryPlace {
+    pub contest: String,
+    pub index: String,
+}
+
+// 解き直しの一覧の 1 問の情報（付けた日・自力／解説は、画面が problem-marks.json の記録から出す）
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RetryInfo {
+    pub problem: String,
+    pub places: Vec<RetryPlace>,
+    pub difficulty: Option<Difficulty>,
+    // AC 状況（保存がない・提出がない問題は None）
+    pub status: Option<Status>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RetryView {
+    // 問題 ID の順
+    pub problems: Vec<RetryInfo>,
+    // contest-problem.json の保存があるか（ないときは場所を出せない。過去問の表を一度開くと読む）
+    pub has_places: bool,
+    // AC 状況の保存（submissions.json）があるか
+    pub has_status: bool,
+}
+
+// 問題の場所。過去問の表の種類（ABC・ARC・AGC）のコンテストだけを、コンテスト ID の順に返す。
+// 表の種類のコンテストになければ、ID の順で最初の 1 つ（D-263 の追記。F20 の 5）
+fn retry_places(pairs: &[ContestProblem], problem: &str) -> Vec<RetryPlace> {
+    let mut all: Vec<&ContestProblem> = pairs
+        .iter()
+        .filter(|pair| {
+            pair.problem_id == problem
+                && valid_problem_id(&pair.contest_id)
+                && !pair.problem_index.is_empty()
+                && pair.problem_index.len() <= 8
+        })
+        .collect();
+    all.sort_by(|a, b| a.contest_id.cmp(&b.contest_id));
+    all.dedup_by(|a, b| a.contest_id == b.contest_id);
+    let (tables, others): (Vec<_>, Vec<_>) = all
+        .into_iter()
+        .partition(|pair| category_of(&pair.contest_id).is_some());
+    let chosen = if tables.is_empty() {
+        others.into_iter().take(1).collect()
+    } else {
+        tables
+    };
+    chosen
+        .into_iter()
+        .map(|pair| RetryPlace {
+            contest: pair.contest_id.clone(),
+            index: pair.problem_index.clone(),
+        })
+        .collect()
+}
+
+// 解き直しの一覧の情報を、保存してある AtCoder Problems のデータ（contest-problem.json・problem-models.json）と
+// AC 状況（submissions.json。最後に過去問の表を出したときの ID のもの）だけで作る。読みに行かない（F20 の 6・足す条件 g）
+pub fn retry_view(dir: &Path, problems: &[String]) -> RetryView {
+    let wanted: std::collections::BTreeSet<&String> = problems
+        .iter()
+        .filter(|id| valid_problem_id(id))
+        .take(MAX_RETRY_PROBLEMS)
+        .collect();
+    let pairs = read_saved::<Vec<ContestProblem>>(&data_path::<Vec<ContestProblem>>(dir));
+    let models = read_saved::<Models>(&data_path::<Models>(dir));
+    let statuses =
+        read_saved_submissions(&dir.join(DIR).join(SUBMISSIONS_FILE)).map(|saved| saved.problems);
+    RetryView {
+        problems: wanted
+            .into_iter()
+            .map(|problem| RetryInfo {
+                problem: problem.clone(),
+                places: pairs
+                    .as_deref()
+                    .map(|pairs| retry_places(pairs, problem))
+                    .unwrap_or_default(),
+                difficulty: models
+                    .as_ref()
+                    .and_then(|models| difficulty_of(models, problem)),
+                status: statuses
+                    .as_ref()
+                    .and_then(|statuses| statuses.get(problem).copied()),
+            })
+            .collect(),
+        has_places: pairs.is_some(),
+        has_status: statuses.is_some(),
+    }
+}
+
 // データのファイルを読み書きする処理を、1 つずつにする（同時に古いと見て、2 回読まないように）
 static DATA_LOCK: Mutex<()> = Mutex::new(());
 
@@ -1664,5 +1764,104 @@ mod tests {
             curl_failure(Some(99), "x"),
             "AtCoder Problems を読めません：x"
         );
+    }
+
+    // AC34-03・05 と F20 の 5・6・足す条件 g・h：解き直しの一覧の情報は、保存してあるデータだけで作る（読みに行く手段を持たない）。
+    // 場所は表の種類のコンテストだけ（2 つのコンテストにある問題は両方）。表の種類になければ最初の 1 つ。
+    // ID・データはどれも偽のもの
+    #[test]
+    fn builds_retry_info_from_saved_data_only() {
+        let dir = temp_dir("retry");
+        // 保存がないときは、場所・diff・AC 状況なしで、問題 ID だけを返す。ファイルは作らない
+        let view = retry_view(&dir, &["abc990_b".to_string()]);
+        assert_eq!(
+            view,
+            RetryView {
+                problems: vec![RetryInfo {
+                    problem: "abc990_b".to_string(),
+                    places: vec![],
+                    difficulty: None,
+                    status: None,
+                }],
+                has_places: false,
+                has_status: false,
+            }
+        );
+        assert!(!dir.join(DIR).exists());
+
+        let data = dir.join(DIR);
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(
+            data.join("contest-problem.json"),
+            r#"[
+                {"contest_id": "arc980", "problem_id": "arc980_a", "problem_index": "C"},
+                {"contest_id": "abc990", "problem_id": "arc980_a", "problem_index": "C"},
+                {"contest_id": "fakedt_99", "problem_id": "arc980_a", "problem_index": "A"},
+                {"contest_id": "abc990", "problem_id": "abc990_b", "problem_index": "B"},
+                {"contest_id": "fakeyo_2", "problem_id": "fakeyo_1_a", "problem_index": "A"},
+                {"contest_id": "fakeyo_1", "problem_id": "fakeyo_1_a", "problem_index": "A"}
+            ]"#,
+        )
+        .unwrap();
+        std::fs::write(
+            data.join("problem-models.json"),
+            r#"{"abc990_b": {"difficulty": 1234, "is_experimental": true}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            data.join(SUBMISSIONS_FILE),
+            r#"{"user": "fake_user", "fromSecond": 0, "readAt": 0, "problems": {"arc980_a": "ac", "abc990_b": "tried"}}"#,
+        )
+        .unwrap();
+        let place = |contest: &str, index: &str| RetryPlace {
+            contest: contest.to_string(),
+            index: index.to_string(),
+        };
+        let view = retry_view(
+            &dir,
+            &[
+                "arc980_a".to_string(),
+                "fakeyo_1_a".to_string(),
+                "abc990_b".to_string(),
+                "../x".to_string(),
+                "abc990_b".to_string(),
+                "abc989_z".to_string(),
+            ],
+        );
+        assert!(view.has_places);
+        assert!(view.has_status);
+        assert_eq!(
+            view.problems,
+            vec![
+                RetryInfo {
+                    problem: "abc989_z".to_string(),
+                    places: vec![],
+                    difficulty: None,
+                    status: None,
+                },
+                RetryInfo {
+                    problem: "abc990_b".to_string(),
+                    places: vec![place("abc990", "B")],
+                    difficulty: Some(Difficulty {
+                        value: 1234,
+                        experimental: true,
+                    }),
+                    status: Some(Status::Tried),
+                },
+                RetryInfo {
+                    problem: "arc980_a".to_string(),
+                    places: vec![place("abc990", "C"), place("arc980", "C")],
+                    difficulty: None,
+                    status: Some(Status::Ac),
+                },
+                RetryInfo {
+                    problem: "fakeyo_1_a".to_string(),
+                    places: vec![place("fakeyo_1", "A")],
+                    difficulty: None,
+                    status: None,
+                },
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

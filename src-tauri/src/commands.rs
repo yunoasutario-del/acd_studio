@@ -1294,6 +1294,32 @@ pub async fn set_problem_mark(
     marks
 }
 
+// problem の解き直しの印を、on の日（"YYYY-MM-DD"。画面が手元の日付を渡す）にする（null なら外す）。
+// 変えたあとの全部を返す。日の形が違う・読めない・書けないときはエラーを返し、ファイルは今のまま（Phase 34。17 章）
+#[tauri::command]
+pub async fn set_problem_retry(
+    problem: String,
+    on: Option<String>,
+    app: AppHandle,
+) -> Result<problem_marks::Marks, String> {
+    ensure_primary(&app)?;
+    let marks = problem_marks::set_retry(&app_dir(&app)?, &problem, on.as_deref());
+    notify_problem_marks_broken(&app);
+    marks
+}
+
+// 解き直しの一覧に出す、問題ごとの場所・diff・AC 状況（Phase 34。17 章）。保存してあるデータだけで作り、読みに行かない
+#[tauri::command]
+pub async fn retry_problems(
+    problems: Vec<String>,
+    app: AppHandle,
+) -> Result<atcoder_problems::RetryView, String> {
+    let dir = app_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || atcoder_problems::retry_view(&dir, &problems))
+        .await
+        .map_err(|_| "解き直しの一覧を作れません".to_string())
+}
+
 // problem-marks.json を読めず退避していたら、1 回だけ知らせる（problem_marks・set_problem_mark のどちらで起きても。足す条件 d）。
 // async のコマンドはメインスレッドの外で動くので、画面を待ってもメインスレッドは止まらない
 fn notify_problem_marks_broken(app: &AppHandle) {

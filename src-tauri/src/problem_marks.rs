@@ -1,10 +1,12 @@
-// 自力 AC・解説 AC の記録（Phase 33。元の版の D-257。docs/windows-features-plan.md 16 章）
+// 自力 AC・解説 AC の記録（Phase 33。元の版の D-257。docs/windows-features-plan.md 16 章）と、
+// 解き直しの印（Phase 34。元の版の D-258。17 章）
 //
-// 問題 ID ごとに「自力」「解説」を手で付け、アプリのフォルダの problem-marks.json に残す。
-// 形：{ "version": 1, "problems": { "<問題 ID>": { "solved": "self" | "editorial" } } }
+// 問題 ID ごとに「自力」「解説」と「解き直す」を手で付け、アプリのフォルダの problem-marks.json に残す。
+// 形：{ "version": 1, "problems": { "<問題 ID>": { "solved": "self" | "editorial", "retry": "YYYY-MM-DD" } } }
+// （solved・retry は、どちらもないこともある。両方なければ項目を入れない）
 // 書き方・権限・読めないときの退避は、ほかの作業データと同じ（D-034〜D-036・D-039・D-041・D-173）。
-// 1 件ずつの読めない項目（ID の形が違う・solved が知らない値）は捨てる（F19 の 4）。
-// 読むだけ（marks）ではファイルを作らない。書くのは set_mark だけ（16 章の足す条件 b）
+// 1 件ずつの読めない値（ID の形が違う・solved が知らない値・retry が日付の形でない）は捨てる（F19 の 4）。
+// 読むだけ（marks）ではファイルを作らない。書くのは set_mark・set_retry だけ（16 章の足す条件 b）
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -29,8 +31,49 @@ pub enum Solved {
     Editorial,
 }
 
+// 問題ごとの入れ物（Phase 34 で retry を足した。F20 の 1）。どちらもなければ、項目を入れない
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Mark {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub solved: Option<Solved>,
+    // 解き直しの印を付けた日（"YYYY-MM-DD"。手元の日付を画面が渡す。F20 の 2）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry: Option<String>,
+}
+
+impl Mark {
+    fn is_empty(&self) -> bool {
+        self.solved.is_none() && self.retry.is_none()
+    }
+}
+
 // 問題 ID → 記録（記録のない問題は入らない）
-pub type Marks = BTreeMap<String, Solved>;
+pub type Marks = BTreeMap<String, Mark>;
+
+// 付けた日の形か："YYYY-MM-DD" のぴったりの形（ASCII の数字だけ・10 文字・5 文字目と 8 文字目が -）で、
+// 月が 1〜12、日が 1〜31（17 章の足す条件 b）
+pub fn valid_date(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return false;
+    }
+    let number = |range: std::ops::Range<usize>| ascii_number(&bytes[range]);
+    match (number(0..4), number(5..7), number(8..10)) {
+        (Some(_), Some(month), Some(day)) => (1..=12).contains(&month) && (1..=31).contains(&day),
+        _ => false,
+    }
+}
+
+// ASCII の数字だけの並びを数にする（ほかの文字があれば None）。scaffold.rs の日時の確かめでも使う
+pub fn ascii_number(bytes: &[u8]) -> Option<u32> {
+    if bytes.is_empty() {
+        return None;
+    }
+    bytes.iter().try_fold(0u32, |number, byte| {
+        byte.is_ascii_digit()
+            .then(|| number * 10 + u32::from(byte - b'0'))
+    })
+}
 
 // 読んでから書くまでを 1 つずつ行う
 static LOCK: Mutex<()> = Mutex::new(());
@@ -44,6 +87,23 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+// 1 件の入れ物。オブジェクトでなければ None。solved は知っている値だけ、retry は日付の形だけを使い、
+// 両方なければ None（項目を捨てる）
+fn parse_mark(item: &Value) -> Option<Mark> {
+    let item = item.as_object()?;
+    let mark = Mark {
+        solved: item
+            .get("solved")
+            .and_then(|solved| serde_json::from_value(solved.clone()).ok()),
+        retry: item
+            .get("retry")
+            .and_then(Value::as_str)
+            .filter(|on| valid_date(on))
+            .map(str::to_string),
+    };
+    (!mark.is_empty()).then_some(mark)
+}
+
 // problems がオブジェクトでなければ None（ファイルごと退避する）。1 件ずつの読めない項目は捨てる
 fn parse(value: Value) -> Option<Marks> {
     let problems = value.get("problems")?.as_object()?;
@@ -51,10 +111,7 @@ fn parse(value: Value) -> Option<Marks> {
         problems
             .iter()
             .filter(|(id, _)| valid_id(id))
-            .filter_map(|(id, item)| {
-                let solved = serde_json::from_value(item.get("solved")?.clone()).ok()?;
-                Some((id.clone(), solved))
-            })
+            .filter_map(|(id, item)| Some((id.clone(), parse_mark(item)?)))
             .collect(),
     )
 }
@@ -62,7 +119,16 @@ fn parse(value: Value) -> Option<Marks> {
 fn to_json(marks: &Marks) -> Value {
     let problems: serde_json::Map<String, Value> = marks
         .iter()
-        .map(|(id, solved)| (id.clone(), serde_json::json!({ "solved": solved })))
+        .map(|(id, mark)| {
+            let mut item = serde_json::Map::new();
+            if let Some(solved) = mark.solved {
+                item.insert("solved".to_string(), serde_json::json!(solved));
+            }
+            if let Some(retry) = &mark.retry {
+                item.insert("retry".to_string(), serde_json::json!(retry));
+            }
+            (id.clone(), Value::Object(item))
+        })
         .collect();
     serde_json::json!({ "version": VERSION, "problems": problems })
 }
@@ -91,26 +157,58 @@ fn marks_with(dir: &Path, broken: &Mutex<Option<PathBuf>>) -> Result<Marks, Stri
     load(dir, broken)
 }
 
-fn set_mark_with(
+// problem の入れ物を change で変えて保存し、変えたあとの全部を返す。入れ物が空になったら項目を消す
+// （16 章の足す条件 c を、Phase 34 で「入れ物が空になったら消す」に広げた）
+fn update_with(
     dir: &Path,
     problem: &str,
-    solved: Option<Solved>,
     broken: &Mutex<Option<PathBuf>>,
+    change: impl FnOnce(&mut Mark),
 ) -> Result<Marks, String> {
     if !valid_id(problem) {
         return Err("問題の ID が正しくありません".to_string());
     }
     let _guard = lock(&LOCK);
     let mut marks = load(dir, broken)?;
-    let changed = match solved {
-        Some(solved) => marks.insert(problem.to_string(), solved) != Some(solved),
-        None => marks.remove(problem).is_some(),
-    };
+    let before = marks.get(problem).cloned().unwrap_or_default();
+    let mut after = before.clone();
+    change(&mut after);
     // 変わらないときは書かない（記録のない問題を外しても、ファイルを作らない）
-    if changed {
-        save(dir, &marks)?;
+    if after == before {
+        return Ok(marks);
     }
+    if after.is_empty() {
+        marks.remove(problem);
+    } else {
+        marks.insert(problem.to_string(), after);
+    }
+    save(dir, &marks)?;
     Ok(marks)
+}
+
+// solved だけを変える（retry は残す）
+fn set_mark_with(
+    dir: &Path,
+    problem: &str,
+    solved: Option<Solved>,
+    broken: &Mutex<Option<PathBuf>>,
+) -> Result<Marks, String> {
+    update_with(dir, problem, broken, |mark| mark.solved = solved)
+}
+
+// retry だけを変える（solved は残す）。付ける日は、形を確かめてから使う（17 章の足す条件 b）
+fn set_retry_with(
+    dir: &Path,
+    problem: &str,
+    on: Option<&str>,
+    broken: &Mutex<Option<PathBuf>>,
+) -> Result<Marks, String> {
+    if on.is_some_and(|on| !valid_date(on)) {
+        return Err("付けた日の形が正しくありません".to_string());
+    }
+    update_with(dir, problem, broken, |mark| {
+        mark.retry = on.map(str::to_string)
+    })
 }
 
 // 全部の記録（読むだけ。ファイルがなくても作らない）
@@ -122,6 +220,12 @@ pub fn marks(dir: &Path) -> Result<Marks, String> {
 // 読めない・書けないときはエラーを返し、ファイルは今のまま（空で上書きしない。足す条件 a）
 pub fn set_mark(dir: &Path, problem: &str, solved: Option<Solved>) -> Result<Marks, String> {
     set_mark_with(dir, problem, solved, &BROKEN)
+}
+
+// problem の解き直しの印を、on の日（"YYYY-MM-DD"）にする（None なら外す。solved がなければ項目を消す）。
+// 変えたあとの全部を返す。日の形が違う・読めない・書けないときはエラー（ファイルは今のまま）
+pub fn set_retry(dir: &Path, problem: &str, on: Option<&str>) -> Result<Marks, String> {
+    set_retry_with(dir, problem, on, &BROKEN)
 }
 
 // 退避した先を 1 回だけ返す（commands.rs が知らせる）
@@ -175,6 +279,22 @@ mod tests {
         Mutex::new(None)
     }
 
+    // solved だけの入れ物（Phase 34 で記録の型を入れ物にした。F20 の 1）
+    fn solved(solved: Solved) -> Mark {
+        Mark {
+            solved: Some(solved),
+            retry: None,
+        }
+    }
+
+    // retry だけの入れ物
+    fn retry(on: &str) -> Mark {
+        Mark {
+            solved: None,
+            retry: Some(on.to_string()),
+        }
+    }
+
     // AC33-01・06：付けた記録を書いて読み直せる。2 つのコンテストにある問題も、問題 ID 1 つで持つ
     #[test]
     fn saves_and_reads_back_marks() {
@@ -183,8 +303,8 @@ mod tests {
         set_mark_with(&dir.0, "abc100_a", Some(Solved::Editorial), &broken).unwrap();
         let marks = set_mark_with(&dir.0, "arc058_a", Some(Solved::Own), &broken).unwrap();
         let expected = Marks::from([
-            ("abc100_a".to_string(), Solved::Editorial),
-            ("arc058_a".to_string(), Solved::Own),
+            ("abc100_a".to_string(), solved(Solved::Editorial)),
+            ("arc058_a".to_string(), solved(Solved::Own)),
         ]);
         assert_eq!(marks, expected);
         assert_eq!(marks_with(&dir.0, &broken).unwrap(), expected);
@@ -200,7 +320,7 @@ mod tests {
         );
         // 付け直すと置き換わる
         let marks = set_mark_with(&dir.0, "abc100_a", Some(Solved::Own), &broken).unwrap();
-        assert_eq!(marks.get("abc100_a"), Some(&Solved::Own));
+        assert_eq!(marks.get("abc100_a"), Some(&solved(Solved::Own)));
         assert_eq!(*lock(&broken), None);
         #[cfg(unix)]
         {
@@ -218,7 +338,10 @@ mod tests {
         set_mark_with(&dir.0, "abc100_a", Some(Solved::Editorial), &broken).unwrap();
         set_mark_with(&dir.0, "abc100_b", Some(Solved::Own), &broken).unwrap();
         let marks = set_mark_with(&dir.0, "abc100_a", None, &broken).unwrap();
-        assert_eq!(marks, Marks::from([("abc100_b".to_string(), Solved::Own)]));
+        assert_eq!(
+            marks,
+            Marks::from([("abc100_b".to_string(), solved(Solved::Own))])
+        );
         assert_eq!(
             dir.raw(),
             serde_json::json!({ "version": 1, "problems": { "abc100_b": { "solved": "self" } } })
@@ -261,7 +384,10 @@ mod tests {
         // set_mark の中で読んだときに退避が起きても、同じ所に 1 回だけ覚える
         fs::write(dir.file(), r#"{"version": 2, "problems": {}}"#).unwrap();
         let marks = set_mark_with(&dir.0, "abc100_b", Some(Solved::Own), &broken).unwrap();
-        assert_eq!(marks, Marks::from([("abc100_b".to_string(), Solved::Own)]));
+        assert_eq!(
+            marks,
+            Marks::from([("abc100_b".to_string(), solved(Solved::Own))])
+        );
         assert!(lock(&broken).take().is_some());
         assert_eq!(*lock(&broken), None);
         assert_eq!(dir.backups().len(), 2);
@@ -303,12 +429,122 @@ mod tests {
         )
         .unwrap();
         let expected = Marks::from([
-            ("abc100_a".to_string(), Solved::Editorial),
-            ("abc100_f".to_string(), Solved::Own),
+            ("abc100_a".to_string(), solved(Solved::Editorial)),
+            ("abc100_f".to_string(), solved(Solved::Own)),
         ]);
         assert_eq!(marks_with(&dir.0, &broken).unwrap(), expected);
         assert!(dir.backups().is_empty());
         assert_eq!(*lock(&broken), None);
+    }
+
+    // AC34-01・04：解き直しの印は、自力・解説の記録と別に付け外しできる。入れ物が空になったら項目を消す
+    #[test]
+    fn keeps_retry_and_solved_apart() {
+        let dir = TempDir::new("retry");
+        let broken = note();
+        let marks = set_retry_with(&dir.0, "abc100_a", Some("2026-11-12"), &broken).unwrap();
+        assert_eq!(
+            marks,
+            Marks::from([("abc100_a".to_string(), retry("2026-11-12"))])
+        );
+        assert_eq!(
+            dir.raw(),
+            serde_json::json!({ "version": 1, "problems": { "abc100_a": { "retry": "2026-11-12" } } })
+        );
+        // 「解説」を付けても、印は残る（連動させない）
+        set_mark_with(&dir.0, "abc100_a", Some(Solved::Editorial), &broken).unwrap();
+        assert_eq!(
+            marks_with(&dir.0, &broken).unwrap()["abc100_a"],
+            Mark {
+                solved: Some(Solved::Editorial),
+                retry: Some("2026-11-12".to_string()),
+            }
+        );
+        // 印を外しても、記録は残る
+        let marks = set_retry_with(&dir.0, "abc100_a", None, &broken).unwrap();
+        assert_eq!(marks["abc100_a"], solved(Solved::Editorial));
+        assert_eq!(
+            dir.raw(),
+            serde_json::json!({ "version": 1, "problems": { "abc100_a": { "solved": "editorial" } } })
+        );
+        // 印だけの項目で記録を外しても、印は残る。印も外すと項目が消える
+        set_retry_with(&dir.0, "abc100_b", Some("2026-11-13"), &broken).unwrap();
+        let marks = set_mark_with(&dir.0, "abc100_b", None, &broken).unwrap();
+        assert_eq!(marks["abc100_b"], retry("2026-11-13"));
+        let marks = set_retry_with(&dir.0, "abc100_b", None, &broken).unwrap();
+        assert!(!marks.contains_key("abc100_b"));
+        assert_eq!(
+            dir.raw(),
+            serde_json::json!({ "version": 1, "problems": { "abc100_a": { "solved": "editorial" } } })
+        );
+        assert_eq!(*lock(&broken), None);
+    }
+
+    // 印だけの項目も読む。retry が日付の形でなければ、その値だけを捨てる（solved が知らない値でも、印は残す）
+    #[test]
+    fn reads_items_with_only_a_retry_mark() {
+        let dir = TempDir::new("retry-items");
+        let broken = note();
+        fs::write(
+            dir.file(),
+            r#"{"version": 1, "problems": {
+                "abc100_a": { "retry": "2026-11-12" },
+                "abc100_b": { "solved": "maybe", "retry": "2026-11-13" },
+                "abc100_c": { "retry": "2026/11/12" },
+                "abc100_d": { "solved": "self", "retry": "x" },
+                "abc100_e": { "retry": 20261112 }
+            }}"#,
+        )
+        .unwrap();
+        let expected = Marks::from([
+            ("abc100_a".to_string(), retry("2026-11-12")),
+            ("abc100_b".to_string(), retry("2026-11-13")),
+            ("abc100_d".to_string(), solved(Solved::Own)),
+        ]);
+        assert_eq!(marks_with(&dir.0, &broken).unwrap(), expected);
+        assert!(dir.backups().is_empty());
+    }
+
+    // 17 章の足す条件 b：付けた日は "YYYY-MM-DD" のぴったりの形と範囲だけを通す。違えば断り、ファイルを作らない
+    #[test]
+    fn accepts_only_exact_dates() {
+        for good in ["2026-11-12", "2026-01-01", "2026-12-31", "1999-02-31"] {
+            assert!(valid_date(good), "{good}");
+        }
+        for bad in [
+            "",
+            "2026-1-12",
+            "2026-11-1",
+            "2026/11/12",
+            "2026\\11\\12",
+            "2026-11-12 ",
+            " 2026-11-12",
+            "2026 11 12",
+            "2026-11-12T00",
+            "20261112",
+            "2026-00-12",
+            "2026-13-12",
+            "2026-11-00",
+            "2026-11-32",
+            "２０２６-11-12",
+            "2026-１1-12",
+            "..-11-12",
+            "2026-11-..",
+            "+026-11-12",
+            "2026--1-12",
+        ] {
+            assert!(!valid_date(bad), "{bad:?}");
+        }
+        let dir = TempDir::new("dates");
+        let broken = note();
+        for bad in ["2026/11/12", "２０２６-11-12", "../x", ""] {
+            assert!(
+                set_retry_with(&dir.0, "abc100_a", Some(bad), &broken).is_err(),
+                "{bad:?}"
+            );
+        }
+        assert!(set_retry_with(&dir.0, "../x", Some("2026-11-12"), &broken).is_err());
+        assert!(!dir.file().exists());
     }
 
     // 形の違う問題 ID は断り、ファイルを作らない

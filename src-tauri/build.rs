@@ -57,6 +57,8 @@ fn main() {
             "past_problems",
             "problem_marks",
             "set_problem_mark",
+            "set_problem_retry",
+            "retry_problems",
             "load_task_list",
             "open_problem_page",
             "open_editorial_page",

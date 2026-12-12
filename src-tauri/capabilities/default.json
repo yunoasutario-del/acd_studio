@@ -60,6 +60,8 @@
     "allow-past-problems",
     "allow-problem-marks",
     "allow-set-problem-mark",
+    "allow-set-problem-retry",
+    "allow-retry-problems",
     "allow-load-task-list",
     "allow-open-problem-page",
     "allow-open-editorial-page",
