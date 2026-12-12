@@ -97,6 +97,8 @@ import ProblemPane, { type MarkState } from "./panels/ProblemPane";
 import { problemMarks, setProblemMark, setProblemRetry, type Marks, type Solved } from "./ipc/problemMarks";
 import { markOf, nextMark, retryOf } from "./past/pastTab";
 import { localDate } from "./past/retryRows";
+import { askRestartPackage, restartPackage } from "./ipc/scaffold";
+import { localStamp, mainPath, restartBlocked, restartNotice } from "./panels/restart";
 import ProblemSelector from "./panels/ProblemSelector";
 import {
   addTestCase,
@@ -580,6 +582,35 @@ function App() {
   // 問題文の欄の「解き直す」・一覧の「外す」を押した（Phase 34。D-258）。印があれば外し、なければ今日（手元の日付）で付ける
   function handleRetry(problem: string) {
     return saveMarks((marks) => setProblemRetry(problem, retryOf(marks, problem) ? null : localDate(new Date())));
+  }
+
+  // 問題文の欄の「白紙から解き直す」（Phase 34。D-258）。押せない理由（押せるなら null）
+  const restartReason = restartBlocked(target, folderProblem, currentProblem);
+  // 確認 → main のタブの保存 → 写す・書き直す → 開いているタブとファイル一覧の読み直し（17 章の足す条件 d）。
+  // 知らせる文を返す（やめたときは null）。保存できなければ、写す前に止める（何も変えない）
+  async function handleRestart(): Promise<string | null> {
+    if (restartReason !== null || target === null) {
+      return restartReason;
+    }
+    const restartTarget = target;
+    if (!(await askRestartPackage(restartTarget))) {
+      return null;
+    }
+    // 保存していない変更も退避するファイルに入るように、main のタブだけ保存する（F20 の 8。ほかのタブは保存しない）
+    const main = mainPath(restartTarget);
+    if (tabs.tabs.some((tab) => tab.path === main && !tab.readOnly) && !(await tabs.save(main))) {
+      return `${main} を保存できないので、白紙から解き直していません（何も変えていません）`;
+    }
+    try {
+      const result = await restartPackage(restartTarget, localStamp(new Date()));
+      if (tabs.tabs.some((tab) => tab.path === result.main && !tab.readOnly)) {
+        await tabs.reload(result.main);
+      }
+      return restartNotice(result);
+    } finally {
+      // 書き直せなかったときも、old/ の写しが残ることがあるので、ファイル一覧は読み直す
+      setTreeRefreshKey((key) => key + 1);
+    }
   }
 
   // サイドバーの「コンテスト」で問題を押した（Phase 18 作業 4。D-218）。フォルダから決まった問題と紐付いているときは、
@@ -2148,6 +2179,8 @@ function App() {
             marks={markState}
             onMark={(problem, pressed) => void handleMark(problem, pressed)}
             onRetry={(problem) => void handleRetry(problem)}
+            restartBlocked={restartReason}
+            onRestart={handleRestart}
           />
           </PaneBoundary>
         </section>

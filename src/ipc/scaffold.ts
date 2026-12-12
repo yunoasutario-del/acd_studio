@@ -1,6 +1,8 @@
 // 問題・コンテストのパッケージを作る（Phase 7a。D-151。Rust 側は src-tauri/src/scaffold.rs）
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type { ProblemId } from "./problem";
+import type { Target } from "./workspace";
+import type { Restarted } from "../panels/restart";
 
 // 1 問のパッケージを作った結果。パスは作業領域のルートからの相対パス
 export type PackageResult = {
@@ -48,6 +50,17 @@ export type ScaffoldEvent =
 // すでにあるファイルは変えない
 export function createProblemPackage(id: ProblemId): Promise<ProblemCreated> {
   return invoke<ProblemCreated>("create_problem_package", { ...id });
+}
+
+// 「白紙から解き直す」の確認（Phase 34。D-258）。パッケージが決まった形でなければ、聞かずに断る（エラー）。
+// 「解き直す」を押したときだけ true
+export function askRestartPackage(target: Target): Promise<boolean> {
+  return invoke<boolean>("ask_restart_package", { target });
+}
+
+// 白紙から解き直す：main を old/ に写し、パッケージの言語のテンプレートで書き直す。stamp は手元の日時（"YYYYMMDD-HHMMSS"）
+export function restartPackage(target: Target, stamp: string): Promise<Restarted> {
+  return invoke<Restarted>("restart_package", { target, stamp });
 }
 
 // コンテストの問題をすべて作る。終わるまで（止めたら、そこまでで）返らない。経過は onEvent で受け取る

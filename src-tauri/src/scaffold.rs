@@ -316,6 +316,64 @@ fn prepare_contest_dir(
     Ok((dir, created))
 }
 
+// main の中身と、入力のコードについての知らせ（write_package から分けた。Phase 34 の「白紙から解き直す」でも使う）。
+// 入れる設定なら、テンプレートの solve()（と main()）の input! を作ったものにする（D-198）。
+// C++ は main.cpp の solve()（なければ main()）に、目印で囲んで入れる（Phase 17 作業 8。D-213）。
+// 作れないときは、テンプレートのまま書いて理由を知らせる。problem が None（問題文が保存されていない）なら、
+// テンプレートのまま書き、入れる設定ならそのことを知らせる（Phase 34。D-258）
+fn initial_main(problem: Option<&Problem>, template: &Template) -> (String, Option<String>) {
+    let source = match template.language {
+        Language::Rust => &template.main_rs,
+        Language::Cpp => &template.main_cpp,
+        Language::Python => &template.main_py,
+    };
+    let (fill, problem) = match (template.fill, problem) {
+        (None, _) => return (source.clone(), None),
+        (Some(_), None) => {
+            return (
+                source.clone(),
+                Some(format!(
+                    "問題文が保存されていないので、{}を入れずにテンプレートのまま書きました（問題文を表示してから「{}を作る」で作れます）",
+                    input_gen::input_name(template.language),
+                    input_gen::input_name(template.language)
+                )),
+            );
+        }
+        (Some(fill), Some(problem)) => (fill, problem),
+    };
+    match input_gen::generate_for(&problem.statement_html, &problem.samples, template.language)
+        .and_then(|generated| {
+            let text = match template.language {
+                Language::Rust => input_gen::fill_template(source, &generated, fill.main_loop),
+                Language::Cpp => crate::input_cpp::fill(
+                    source,
+                    &generated.solve,
+                    generated.main.as_deref(),
+                    fill.main_loop,
+                )
+                .map(|filled| filled.text),
+                // Python は行ごとに読む書き方で、main.py の solve()（なければ main()）に入れる（Phase 20 作業 7。D-227）
+                Language::Python => crate::input_py::fill(
+                    source,
+                    &generated.solve,
+                    generated.main.as_deref(),
+                    fill.main_loop,
+                )
+                .map(|filled| filled.text),
+            };
+            text.map(|text| (text, input_gen::fill_note(&generated)))
+        }) {
+        Ok((text, note)) => (text, Some(note)),
+        Err(reason) => (
+            source.clone(),
+            Some(format!(
+                "{}を作れませんでした（{reason}）",
+                input_gen::input_name(template.language)
+            )),
+        ),
+    }
+}
+
 // 1 問のパッケージを、コンテストのフォルダ（contest_dir）の中に作る。すでにあるものは変えない
 pub fn write_package(
     root: &Path,
@@ -349,52 +407,7 @@ pub fn write_package(
         ));
         return result;
     }
-    // 入れる設定なら、テンプレートの solve()（と main()）の input! を作ったものにする（D-198）。
-    // C++ は main.cpp の solve()（なければ main()）に、目印で囲んで入れる（Phase 17 作業 8。D-213）。
-    // 作れないときは、テンプレートのまま書いて理由を知らせる
-    let source = match template.language {
-        Language::Rust => &template.main_rs,
-        Language::Cpp => &template.main_cpp,
-        Language::Python => &template.main_py,
-    };
-    let (main_text, input_note) = match template.fill {
-        None => (source.clone(), None),
-        Some(fill) => match input_gen::generate_for(
-            &problem.statement_html,
-            &problem.samples,
-            template.language,
-        )
-        .and_then(|generated| {
-            let text = match template.language {
-                Language::Rust => input_gen::fill_template(source, &generated, fill.main_loop),
-                Language::Cpp => crate::input_cpp::fill(
-                    source,
-                    &generated.solve,
-                    generated.main.as_deref(),
-                    fill.main_loop,
-                )
-                .map(|filled| filled.text),
-                // Python は行ごとに読む書き方で、main.py の solve()（なければ main()）に入れる（Phase 20 作業 7。D-227）
-                Language::Python => crate::input_py::fill(
-                    source,
-                    &generated.solve,
-                    generated.main.as_deref(),
-                    fill.main_loop,
-                )
-                .map(|filled| filled.text),
-            };
-            text.map(|text| (text, input_gen::fill_note(&generated)))
-        }) {
-            Ok((text, note)) => (text, Some(note)),
-            Err(reason) => (
-                source.clone(),
-                Some(format!(
-                    "{}を作れませんでした（{reason}）",
-                    input_gen::input_name(template.language)
-                )),
-            ),
-        },
-    };
+    let (main_text, input_note) = initial_main(Some(problem), template);
     let outcome = (|| -> Result<(), String> {
         ensure_dir_inside(root, &dir)?;
         let files = match template.language {
@@ -581,6 +594,224 @@ pub fn create_contest(
         packages,
         total: tasks.len(),
         stopped,
+    })
+}
+
+// ---- 白紙から解き直す（Phase 34。元の版の D-258。docs/windows-features-plan.md 17 章） ----
+//
+// main（src/main.rs・main.cpp・main.py）の前の中身を、パッケージの old/main-YYYYMMDD-HHMMSS.<拡張子> に写し
+// （同じ名前があれば -2・-3…。上書きしない）、「この問題を作る」と同じ中身で main を書き直す。
+// 元の版はハードリンクを作ってから元を消したが、こちらは写してから今のファイルに書く（F20 の 3。Windows ではハードリンクを
+// 作れないドライブがあり、元を消すのはほかのプロセスが開いていると失敗するため。main は一度もなくならず、権限も変わらない）。
+// ほかのファイル（Cargo.toml・compile_flags.txt・test/）と印は変えない
+
+// 前の中身を写すフォルダ（パッケージの中）
+pub const OLD_DIR: &str = "old";
+// 同じ日時の写しの数の上限（-2〜-99）
+const MAX_OLD_COPIES: u32 = 99;
+
+// 画面から来る日時の形か："YYYYMMDD-HHMMSS" のぴったりの形（ASCII の数字だけ・15 文字・9 文字目が -）で、
+// 月 1〜12・日 1〜31・時 0〜23・分と秒 0〜59（17 章の足す条件 b）。ファイルの名前に使うのは、確かめたあとの値だけ
+pub fn valid_stamp(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    if bytes.len() != 15 || bytes[8] != b'-' {
+        return false;
+    }
+    let number = |from: usize, to: usize| crate::problem_marks::ascii_number(&bytes[from..to]);
+    let (Some(_), Some(month), Some(day), Some(hour), Some(minute), Some(second)) = (
+        number(0, 4),
+        number(4, 6),
+        number(6, 8),
+        number(9, 11),
+        number(11, 13),
+        number(13, 15),
+    ) else {
+        return false;
+    };
+    (1..=12).contains(&month)
+        && (1..=31).contains(&day)
+        && hour <= 23
+        && minute <= 59
+        && second <= 59
+}
+
+// リンク・reparse point でない、ふつうのファイルかフォルダか（Windows ではジャンクションなども reparse point として断る）
+fn plain_entry(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return false;
+        }
+    }
+    !meta.file_type().is_symlink()
+}
+
+// パッケージの main の、パッケージからの相対の場所（決まった形。D-258）
+pub fn main_relative(language: Language) -> &'static str {
+    match language {
+        Language::Rust => "src/main.rs",
+        Language::Cpp => crate::cpp::SOURCE,
+        Language::Python => crate::python::SOURCE,
+    }
+}
+
+fn main_extension(language: Language) -> &'static str {
+    match language {
+        Language::Rust => "rs",
+        Language::Cpp => "cpp",
+        Language::Python => "py",
+    }
+}
+
+// 白紙から解き直した結果
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Restarted {
+    // 書き直した main（作業領域のルートからの相対。例：abc480/abc480_a/src/main.rs）
+    pub main: String,
+    // 前の中身を写した先（パッケージからの相対。例：old/main-20261212-101500.rs）
+    pub old: String,
+    // 入力のコードについての知らせ（入れる設定のとき）
+    pub input: Option<String>,
+}
+
+// 白紙から解き直せるパッケージかを確かめる（画面から来たパッケージを信じない。17 章の足す条件 e）。
+// 作業領域の中のパッケージ（言語のしるしのファイルがある）で、決まった形の main がふつうのファイルとしてあること。
+// Rust で src/bin/ にファイルがあるパッケージは断る。パッケージのフォルダ（canonicalize したもの）と main の場所を返す
+pub fn restart_target(
+    root: &Path,
+    dir: &Path,
+    language: Language,
+) -> Result<(PathBuf, PathBuf), String> {
+    let dir = dir
+        .canonicalize()
+        .map_err(|_| "パッケージのフォルダが見つかりません".to_string())?;
+    if !dir.starts_with(root) {
+        return Err("パッケージが作業領域の外にあります".to_string());
+    }
+    if !language.is_package(&dir) {
+        return Err(format!(
+            "{} のパッケージではないので、白紙から解き直せません",
+            language.label()
+        ));
+    }
+    let main_name = main_relative(language);
+    let main = dir.join(main_name);
+    let is_file = std::fs::symlink_metadata(&main)
+        .is_ok_and(|meta| plain_entry(&meta) && meta.file_type().is_file());
+    if !is_file {
+        return Err(format!(
+            "{main_name} がふつうのファイルとしてないので、白紙から解き直せません"
+        ));
+    }
+    if language == Language::Rust
+        && std::fs::read_dir(dir.join("src").join("bin"))
+            .is_ok_and(|mut entries| entries.next().is_some())
+    {
+        return Err("src/bin/ にファイルがあるパッケージでは、白紙から解き直せません".to_string());
+    }
+    Ok((dir, main))
+}
+
+// 白紙から解き直す。dir はパッケージのフォルダ、stamp は手元の日時（"YYYYMMDD-HHMMSS"。画面が渡す）、
+// problem は保存してある問題（なければ None。入力のコードを入れずにテンプレートのまま書く）、template はパッケージの言語の雛形
+pub fn restart_package(
+    root: &Path,
+    dir: &Path,
+    language: Language,
+    stamp: &str,
+    problem: Option<&Problem>,
+    template: &Template,
+) -> Result<Restarted, String> {
+    if !valid_stamp(stamp) {
+        return Err("日時の形が正しくありません".to_string());
+    }
+    if template.language != language {
+        return Err("テンプレートの言語がパッケージの言語と違います".to_string());
+    }
+    let (dir, main) = restart_target(root, dir, language)?;
+    let main_name = main_relative(language);
+    let before = std::fs::read(&main).map_err(|_| format!("{main_name} を読めません"))?;
+    let (text, input) = initial_main(problem, template);
+    // old/ は、パッケージの中のふつうのフォルダ（リンク・reparse point・ファイルなら断る。17 章の足す条件 c）
+    let old_dir = dir.join(OLD_DIR);
+    match std::fs::symlink_metadata(&old_dir) {
+        Ok(meta) if !plain_entry(&meta) || !meta.is_dir() => {
+            return Err(format!(
+                "パッケージの中の「{OLD_DIR}」がふつうのフォルダでないので、白紙から解き直せません"
+            ));
+        }
+        Ok(_) => {}
+        Err(_) => std::fs::create_dir(&old_dir)
+            .map_err(|_| format!("「{OLD_DIR}」のフォルダを作れません"))?,
+    }
+    if !old_dir
+        .canonicalize()
+        .is_ok_and(|real| real.starts_with(&dir))
+    {
+        return Err(format!("「{OLD_DIR}」がパッケージの外にあります"));
+    }
+    // 前の中身を、ない名前で写す（create_new なので上書きしない）。書いたら sync_all してから main に書く
+    let extension = main_extension(language);
+    let mut copied = None;
+    for count in 1..=MAX_OLD_COPIES {
+        let name = if count == 1 {
+            format!("main-{stamp}.{extension}")
+        } else {
+            format!("main-{stamp}-{count}.{extension}")
+        };
+        let path = old_dir.join(&name);
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(file) => {
+                copied = Some((name, path, file));
+                break;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return Err(format!("「{OLD_DIR}/{name}」を作れません")),
+        }
+    }
+    let Some((name, path, mut file)) = copied else {
+        return Err(format!(
+            "「{OLD_DIR}」に同じ日時の写しが多すぎるので、白紙から解き直せません"
+        ));
+    };
+    let old = format!("{OLD_DIR}/{name}");
+    if file
+        .write_all(&before)
+        .and_then(|()| file.sync_all())
+        .is_err()
+    {
+        drop(file);
+        let _ = std::fs::remove_file(&path);
+        return Err(format!(
+            "前の中身を「{old}」に写せませんでした（{main_name} は変えていません）"
+        ));
+    }
+    drop(file);
+    // main を書き直す（切り詰めて書く。ファイルは一度もなくならない）
+    let rewritten = std::fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(&main)
+        .and_then(|mut file| {
+            file.write_all(text.as_bytes())?;
+            file.sync_all()
+        });
+    if rewritten.is_err() {
+        return Err(format!(
+            "{main_name} を書き直せませんでした。{main_name} が途中まで書かれているかもしれません。前の中身は「{old}」に写してあります"
+        ));
+    }
+    Ok(Restarted {
+        main: relative(root, &main),
+        old,
+        input,
     })
 }
 
@@ -1466,5 +1697,308 @@ mod tests {
         .unwrap();
         assert_eq!(target.package, "abc999/abc999_a");
         assert_eq!(target.bin, "abc999_a");
+    }
+
+    // ---- 白紙から解き直す（Phase 34。D-258。17 章） ----
+
+    // 17 章の足す条件 b：日時は "YYYYMMDD-HHMMSS" のぴったりの形と範囲だけを通す
+    #[test]
+    fn accepts_only_exact_stamps() {
+        for good in ["20261212-101500", "20260101-000000", "20261231-235959"] {
+            assert!(valid_stamp(good), "{good}");
+        }
+        for bad in [
+            "",
+            "20261212101500",
+            "20261212_101500",
+            "2026-12-12-1015",
+            "20261212-1015000",
+            "2026121-101500",
+            "20261312-101500",
+            "20261200-101500",
+            "20261232-101500",
+            "20261212-241500",
+            "20261212-106000",
+            "20261212-101560",
+            "20261212 101500",
+            " 20261212-10150",
+            "２0261212-101500",
+            "20261212-10150１",
+            "../12121-101500",
+            "2026/212-101500",
+            "2026\\212-101500",
+            "20261212-..1500",
+        ] {
+            assert!(!valid_stamp(bad), "{bad:?}");
+        }
+    }
+
+    // 3 つの言語のパッケージを作る（偽の中身）。main の前の中身は "old <言語>"
+    fn restart_packages(root: &Path) {
+        let rust = root.join("abc990").join("abc990_a");
+        std::fs::create_dir_all(rust.join("src")).unwrap();
+        std::fs::create_dir_all(rust.join("test")).unwrap();
+        std::fs::write(rust.join("Cargo.toml"), "[package]\nname = \"abc990_a\"\n").unwrap();
+        std::fs::write(rust.join("src").join("main.rs"), "old rust\n").unwrap();
+        std::fs::write(rust.join("test").join("sample-1.in"), "1\n").unwrap();
+        let cpp = root.join("abc990").join("abc990_b");
+        std::fs::create_dir_all(&cpp).unwrap();
+        std::fs::write(cpp.join("main.cpp"), "old cpp\r\n").unwrap();
+        std::fs::write(cpp.join("compile_flags.txt"), "-std=c++23\n").unwrap();
+        let python = root.join("abc990").join("abc990_c");
+        std::fs::create_dir_all(&python).unwrap();
+        std::fs::write(python.join("main.py"), "old python\n").unwrap();
+    }
+
+    fn restart_template(language: Language) -> Template {
+        Template {
+            language,
+            main_rs: "// new rust\nfn main() {}\n".to_string(),
+            dependencies: String::new(),
+            main_cpp: "// new cpp\nint main() {}\n".to_string(),
+            compile_flags: String::new(),
+            main_py: "# new python\n".to_string(),
+            fill: None,
+        }
+    }
+
+    // AC34-06・07・10：main の前の中身を old/main-日時.<拡張子> に写し、雛形で書き直す。ほかのファイルは変えない。
+    // 同じ日時で続けて 2 回すると、2 つ目は -2 を付ける（上書きしない）
+    #[test]
+    fn restarts_packages_of_each_language() {
+        let root = TempDir::new("restart");
+        restart_packages(&root.0);
+        for (language, task, main, before, new) in [
+            (
+                Language::Rust,
+                "abc990_a",
+                "src/main.rs",
+                "old rust\n",
+                "// new rust\nfn main() {}\n",
+            ),
+            (
+                Language::Cpp,
+                "abc990_b",
+                "main.cpp",
+                "old cpp\r\n",
+                "// new cpp\nint main() {}\n",
+            ),
+            (
+                Language::Python,
+                "abc990_c",
+                "main.py",
+                "old python\n",
+                "# new python\n",
+            ),
+        ] {
+            let dir = root.0.join("abc990").join(task);
+            let ext = main_extension(language);
+            let template = restart_template(language);
+            let done = restart_package(&root.0, &dir, language, "20261212-101500", None, &template)
+                .unwrap();
+            assert_eq!(
+                done,
+                Restarted {
+                    main: format!("abc990/{task}/{main}"),
+                    old: format!("old/main-20261212-101500.{ext}"),
+                    input: None,
+                }
+            );
+            assert_eq!(read(&dir.join(main)), new, "{task}");
+            assert_eq!(
+                read(&dir.join("old").join(format!("main-20261212-101500.{ext}"))),
+                before,
+                "{task}"
+            );
+            // 同じ日時でもう一度：-2 に写し、前の写しは変えない
+            let again =
+                restart_package(&root.0, &dir, language, "20261212-101500", None, &template)
+                    .unwrap();
+            assert_eq!(again.old, format!("old/main-20261212-101500-2.{ext}"));
+            assert_eq!(
+                read(
+                    &dir.join("old")
+                        .join(format!("main-20261212-101500-2.{ext}"))
+                ),
+                new
+            );
+            assert_eq!(
+                read(&dir.join("old").join(format!("main-20261212-101500.{ext}"))),
+                before
+            );
+            assert_eq!(std::fs::read_dir(dir.join("old")).unwrap().count(), 2);
+        }
+        let rust = root.0.join("abc990").join("abc990_a");
+        assert_eq!(
+            read(&rust.join("Cargo.toml")),
+            "[package]\nname = \"abc990_a\"\n"
+        );
+        assert_eq!(read(&rust.join("test").join("sample-1.in")), "1\n");
+        assert_eq!(
+            read(
+                &root
+                    .0
+                    .join("abc990")
+                    .join("abc990_b")
+                    .join("compile_flags.txt")
+            ),
+            "-std=c++23\n"
+        );
+        // 入力のコードを入れる設定で、問題文が保存されていなければ、テンプレートのまま書いて知らせる
+        let mut template = restart_template(Language::Python);
+        template.fill = Some(FillInput { main_loop: false });
+        let python = root.0.join("abc990").join("abc990_c");
+        let done = restart_package(
+            &root.0,
+            &python,
+            Language::Python,
+            "20261212-101501",
+            None,
+            &template,
+        )
+        .unwrap();
+        assert_eq!(read(&python.join("main.py")), "# new python\n");
+        assert!(done.input.unwrap().contains("問題文が保存されていない"));
+    }
+
+    // AC34-11・17 章の足す条件 b・c・e：断るときは、何も変えない（old/ も作らない）
+    #[test]
+    fn refuses_packages_it_cannot_restart() {
+        let root = TempDir::new("restart-refuse");
+        restart_packages(&root.0);
+        let rust = root.0.join("abc990").join("abc990_a");
+        let template = restart_template(Language::Rust);
+        // 日時の形が違う
+        for bad in ["2026-12-12", "20261212-10150", "../x", "２0261212-101500"] {
+            assert!(
+                restart_package(&root.0, &rust, Language::Rust, bad, None, &template).is_err(),
+                "{bad:?}"
+            );
+        }
+        // 雛形の言語がパッケージと違う
+        assert!(
+            restart_package(
+                &root.0,
+                &rust,
+                Language::Rust,
+                "20261212-101500",
+                None,
+                &restart_template(Language::Cpp)
+            )
+            .is_err()
+        );
+        // 言語のしるしのファイルがない（C++ として Rust のパッケージを渡す）
+        assert!(
+            restart_package(
+                &root.0,
+                &rust,
+                Language::Cpp,
+                "20261212-101500",
+                None,
+                &restart_template(Language::Cpp)
+            )
+            .is_err()
+        );
+        // src/bin/ にファイルがある
+        std::fs::create_dir_all(rust.join("src").join("bin")).unwrap();
+        std::fs::write(rust.join("src").join("bin").join("a.rs"), "fn main() {}\n").unwrap();
+        assert!(
+            restart_package(
+                &root.0,
+                &rust,
+                Language::Rust,
+                "20261212-101500",
+                None,
+                &template
+            )
+            .unwrap_err()
+            .contains("src/bin/")
+        );
+        assert!(!rust.join("old").exists());
+        assert_eq!(read(&rust.join("src").join("main.rs")), "old rust\n");
+        // main がふつうのファイルでない
+        let python = root.0.join("abc990").join("abc990_c");
+        std::fs::remove_file(python.join("main.py")).unwrap();
+        std::fs::create_dir(python.join("main.py")).unwrap();
+        assert!(
+            restart_package(
+                &root.0,
+                &python,
+                Language::Python,
+                "20261212-101500",
+                None,
+                &restart_template(Language::Python)
+            )
+            .is_err()
+        );
+        assert!(!python.join("old").exists());
+        // old がファイル
+        let cpp = root.0.join("abc990").join("abc990_b");
+        std::fs::write(cpp.join("old"), "x").unwrap();
+        assert!(
+            restart_package(
+                &root.0,
+                &cpp,
+                Language::Cpp,
+                "20261212-101500",
+                None,
+                &restart_template(Language::Cpp)
+            )
+            .unwrap_err()
+            .contains("ふつうのフォルダでない")
+        );
+        assert_eq!(read(&cpp.join("main.cpp")), "old cpp\r\n");
+        assert_eq!(read(&cpp.join("old")), "x");
+        // 作業領域の外のパッケージ
+        let outside = TempDir::new("restart-outside");
+        restart_packages(&outside.0);
+        let other = outside.0.join("abc990").join("abc990_b");
+        assert!(
+            restart_package(
+                &root.0,
+                &other,
+                Language::Cpp,
+                "20261212-101500",
+                None,
+                &restart_template(Language::Cpp)
+            )
+            .is_err()
+        );
+        assert!(!other.join("old").exists());
+        assert_eq!(read(&other.join("main.cpp")), "old cpp\r\n");
+    }
+
+    // 17 章の足す条件 c・決めたこと 9：main を書き直せなかったときは、old/ の写しを残し、途中まで書かれているかも
+    // しれないことと、写しの名前（パッケージからの相対）を知らせる
+    #[test]
+    fn keeps_the_copy_when_main_cannot_be_rewritten() {
+        let root = TempDir::new("restart-readonly");
+        restart_packages(&root.0);
+        let python = root.0.join("abc990").join("abc990_c");
+        let main = python.join("main.py");
+        let mut permissions = std::fs::metadata(&main).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&main, permissions.clone()).unwrap();
+        let error = restart_package(
+            &root.0,
+            &python,
+            Language::Python,
+            "20261212-101500",
+            None,
+            &restart_template(Language::Python),
+        )
+        .unwrap_err();
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        std::fs::set_permissions(&main, permissions).unwrap();
+        assert!(
+            error.contains("途中まで書かれているかもしれません"),
+            "{error}"
+        );
+        assert!(error.contains("old/main-20261212-101500.py"), "{error}");
+        assert_eq!(
+            read(&python.join("old").join("main-20261212-101500.py")),
+            "old python\n"
+        );
     }
 }

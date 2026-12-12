@@ -236,6 +236,8 @@ pub fn run() {
             commands::open_submit_page,
             commands::open_submission_page,
             commands::create_problem_package,
+            commands::ask_restart_package,
+            commands::restart_package,
             commands::create_contest_packages,
             commands::stop_scaffold,
             commands::problem_choice,

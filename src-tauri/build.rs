@@ -76,6 +76,8 @@ fn main() {
             "open_submit_page",
             "open_submission_page",
             "create_problem_package",
+            "ask_restart_package",
+            "restart_package",
             "create_contest_packages",
             "stop_scaffold",
             "problem_choice",
