@@ -533,8 +533,6 @@ function App() {
       setProblemChoice(target.package, id).catch((e) => showError(String(e)));
     }
   }
-  // サイドバーの「コンテスト」で問題を押した（Phase 18 作業 4。D-218）。フォルダから決まった問題と紐付いているときは、
-  // 選択欄の「紐付けを外す」と同じく、紐付けを外してその問題を出す（D-178）
   // 起動したときに、自力・解説の記録を読む（読めず退避したときは、Rust 側が 1 回だけ知らせる）
   useEffect(() => {
     let cancelled = false;
@@ -572,6 +570,8 @@ function App() {
     }
   }
 
+  // サイドバーの「コンテスト」で問題を押した（Phase 18 作業 4。D-218）。フォルダから決まった問題と紐付いているときは、
+  // 選択欄の「紐付けを外す」と同じく、紐付けを外してその問題を出す（D-178）
   function showProblem(id: ProblemId) {
     if (currentProblem?.contest === id.contest && currentProblem.task === id.task) {
       return;
