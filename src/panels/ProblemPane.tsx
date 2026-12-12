@@ -18,7 +18,7 @@ import {
 import { describeSaved } from "./savedNotice";
 import { problemDifficulties, type Difficulty } from "../ipc/atcoderProblems";
 import { difficultyLabel, EXPERIMENTAL_TIP, PROBLEMS_TIP } from "../past/difficulty";
-import { markOf } from "../past/pastTab";
+import { markOf, retryOf } from "../past/pastTab";
 import type { Marks, Solved } from "../ipc/problemMarks";
 import { ratingColor } from "../sidebar/standingsView";
 import { FAILED_NOTE, planFills, SLOT_CLASS, type ImageView } from "./problemImages";
@@ -235,6 +235,8 @@ type Props = {
   marks: MarkState;
   // 「自力」「解説」を押した（problem は問題 ID）
   onMark: (problem: string, pressed: Solved) => void;
+  // 「解き直す」を押した（Phase 34。D-258。problem は問題 ID。付け外しは App.tsx が決める）
+  onRetry: (problem: string) => void;
 };
 
 // 自力・解説の記録の、画面での状態（App.tsx が持つ）。marks は読めていなければ null。busy は保存している間。
@@ -261,6 +263,7 @@ function ProblemPane({
   settings,
   marks,
   onMark,
+  onRetry,
 }: Props) {
   const [state, setState] = useState<State>({ kind: "none" });
   // 「サンプルを保存」の結果の知らせ
@@ -629,7 +632,7 @@ function ProblemPane({
             </div>
             {/* 自力・解説の記録（Phase 33。元の版の D-257）。制限の行の下に右寄せ。どの問題にも付けられる。
                 押すとその記録、押されているものをもう一度押すと記録なし。記録を読めていないとき・保存している間は押せない */}
-            <div className="problem-marks" role="group" aria-label="自力・解説の記録">
+            <div className="problem-marks" role="group" aria-label="自力・解説の記録と解き直しの印">
               {marks.error && (
                 <span className="problem-marks-error" role="alert">
                   {marks.error}
@@ -651,6 +654,26 @@ function ProblemPane({
                   </button>
                 );
               })}
+              {/* 解き直しの印（Phase 34。元の版の D-258）。「自力」「解説」とは連動させない。どの問題にも付けられる */}
+              {(() => {
+                const retry = marks.marks !== null ? retryOf(marks.marks, state.problem.task) : undefined;
+                return (
+                  <button
+                    type="button"
+                    className={`problem-mark ${retry ? "pressed" : ""}`}
+                    aria-pressed={retry !== undefined}
+                    disabled={marks.marks === null || marks.busy}
+                    title={
+                      retry
+                        ? `解き直す問題として印を付けています（${retry} から）。もう一度押すと外します`
+                        : "解き直す問題として印を付けます（付けた日も覚えます）"
+                    }
+                    onClick={() => onRetry(state.problem.task)}
+                  >
+                    解き直す
+                  </button>
+                );
+              })()}
             </div>
           </div>
           {notice && <div className="problem-notice">{notice}</div>}

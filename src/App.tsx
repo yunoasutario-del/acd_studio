@@ -94,8 +94,9 @@ import {
 } from "./ipc/workspace";
 import BottomPanel, { type PanelTab } from "./panels/BottomPanel";
 import ProblemPane, { type MarkState } from "./panels/ProblemPane";
-import { problemMarks, setProblemMark, type Solved } from "./ipc/problemMarks";
-import { markOf, nextMark } from "./past/pastTab";
+import { problemMarks, setProblemMark, setProblemRetry, type Marks, type Solved } from "./ipc/problemMarks";
+import { markOf, nextMark, retryOf } from "./past/pastTab";
+import { localDate } from "./past/retryRows";
 import ProblemSelector from "./panels/ProblemSelector";
 import {
   addTestCase,
@@ -552,8 +553,9 @@ function App() {
     };
   }, []);
 
-  // 問題文の欄の「自力」「解説」を押した。保存できなければ、画面の記録は前のまま（16 章の足す条件 a）
-  async function handleMark(problem: string, pressed: Solved) {
+  // 記録を変えて保存する（save は今の記録から次を決めて保存し、変えたあとの全部を返す）。
+  // 保存できなければ、画面の記録は前のまま（16 章の足す条件 a）。保存している間は次を受け付けない（足す条件 e）
+  async function saveMarks(save: (marks: Marks) => Promise<Marks>) {
     const marks = markState.marks;
     if (markSaving.current || marks === null) {
       return;
@@ -561,13 +563,23 @@ function App() {
     markSaving.current = true;
     setMarkState((state) => ({ ...state, busy: true, error: null }));
     try {
-      const saved = await setProblemMark(problem, nextMark(markOf(marks, problem), pressed));
+      const saved = await save(marks);
       setMarkState({ marks: saved, busy: false, error: null });
     } catch (e) {
       setMarkState((state) => ({ ...state, busy: false, error: `記録を保存できません：${String(e)}` }));
     } finally {
       markSaving.current = false;
     }
+  }
+
+  // 問題文の欄の「自力」「解説」を押した
+  function handleMark(problem: string, pressed: Solved) {
+    return saveMarks((marks) => setProblemMark(problem, nextMark(markOf(marks, problem), pressed)));
+  }
+
+  // 問題文の欄の「解き直す」・一覧の「外す」を押した（Phase 34。D-258）。印があれば外し、なければ今日（手元の日付）で付ける
+  function handleRetry(problem: string) {
+    return saveMarks((marks) => setProblemRetry(problem, retryOf(marks, problem) ? null : localDate(new Date())));
   }
 
   // サイドバーの「コンテスト」で問題を押した（Phase 18 作業 4。D-218）。フォルダから決まった問題と紐付いているときは、
@@ -2017,7 +2029,12 @@ function App() {
           {centerTabs.past && (
             <div className="past-pane" hidden={centerTabs.active !== "past"}>
               <PaneBoundary name="過去問">
-                <PastProblems onSelectProblem={showProblem} marks={markState.marks ?? {}} />
+                <PastProblems
+                  onSelectProblem={showProblem}
+                  marks={markState.marks ?? {}}
+                  marksBusy={markState.marks === null || markState.busy}
+                  onRetry={(problem) => void handleRetry(problem)}
+                />
               </PaneBoundary>
             </div>
           )}
@@ -2130,6 +2147,7 @@ function App() {
             settings={problemSettings}
             marks={markState}
             onMark={(problem, pressed) => void handleMark(problem, pressed)}
+            onRetry={(problem) => void handleRetry(problem)}
           />
           </PaneBoundary>
         </section>

@@ -1,5 +1,5 @@
 // 中央の「過去問」のタブの中身（Phase 24。元の版の D-242。docs/windows-features-plan.md 7 章）。
-// ABC・ARC・AGC を切り替えると、行はコンテスト（新しい順）、列は問題の記号の表を出す。
+// ABC・ARC・AGC を切り替えると、行はコンテスト（新しい順）、列は問題の記号の表を出す。その右の「解き直し」では、解き直しの印を付けた問題の一覧（Phase 34。RetryList.tsx）。
 // ますは diff（AtCoder のレートの色）。AC は緑（「解説」と記録した AC は紫。Phase 33）、提出したが AC していないものは黄。ますを押すと、その問題を問題文の欄に出す。
 // 読むのは、タブを開いたとき・表の種類を替えたとき（Rust 側が 24 時間・1 分を見て、読まずに保存を使うこともある）と「更新」だけ
 import { useEffect, useRef, useState } from "react";
@@ -7,17 +7,24 @@ import type { ProblemId } from "../ipc/problem";
 import { pastProblems, type PastCategory, type PastView } from "../ipc/atcoderProblems";
 import type { Marks } from "../ipc/problemMarks";
 import { ratingColor } from "../sidebar/standingsView";
-import { cellClass, cellText, cellTitle, countText, markOf, PAST_CATEGORIES, sourceText } from "./pastTab";
+import { cellClass, cellText, cellTitle, countText, markOf, PAST_CATEGORIES, retryOf, sourceText } from "./pastTab";
+import RetryList from "./RetryList";
 
 type Props = {
   // 押したますの問題を、問題文の欄に出す（フォルダの問題と結び付いていれば、結び付きを外す）
   onSelectProblem: (id: ProblemId) => void;
-  // 自力・解説の記録（Phase 33。App.tsx が 1 か所に持つ。変わったら表を読み直さずに出し直す）
+  // 自力・解説の記録と解き直しの印（Phase 33・34。App.tsx が 1 か所に持つ。変わったら表を読み直さずに出し直す）
   marks: Marks;
+  // 記録を読めていない・保存している間（一覧の「外す」を押せない）
+  marksBusy: boolean;
+  // 一覧の「外す」を押した（Phase 34）
+  onRetry: (problem: string) => void;
 };
 
-function PastProblems({ onSelectProblem, marks }: Props) {
+function PastProblems({ onSelectProblem, marks, marksBusy, onRetry }: Props) {
   const [category, setCategory] = useState<PastCategory>("abc");
+  // 「解き直し」の一覧を出しているか（Phase 34。表の種類の切り替えの右に置く。覚えない）
+  const [retryShown, setRetryShown] = useState(false);
   const [view, setView] = useState<PastView | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -50,23 +57,47 @@ function PastProblems({ onSelectProblem, marks }: Props) {
 
   const shown = view && view.category === category ? view : null;
   const showStatus = shown !== null && shown.userSource !== "none";
+  // 表の種類の切り替えと、その右の「解き直し」（Phase 34。D-258）
+  const tabs = (
+    <div className="past-categories" role="tablist">
+      {PAST_CATEGORIES.map(({ value, label }) => (
+        <button
+          key={value}
+          type="button"
+          role="tab"
+          aria-selected={!retryShown && category === value}
+          className={`past-category ${!retryShown && category === value ? "selected" : ""}`}
+          onClick={() => {
+            setCategory(value);
+            setRetryShown(false);
+          }}
+        >
+          {label}
+        </button>
+      ))}
+      <button
+        type="button"
+        role="tab"
+        aria-selected={retryShown}
+        className={`past-category ${retryShown ? "selected" : ""}`}
+        onClick={() => setRetryShown(true)}
+      >
+        解き直し
+      </button>
+    </div>
+  );
+  if (retryShown) {
+    return (
+      <div className="past-view">
+        <div className="past-header">{tabs}</div>
+        <RetryList marks={marks} busy={marksBusy} onSelectProblem={onSelectProblem} onRetry={onRetry} />
+      </div>
+    );
+  }
   return (
     <div className="past-view">
       <div className="past-header">
-        <div className="past-categories" role="tablist">
-          {PAST_CATEGORIES.map(({ value, label }) => (
-            <button
-              key={value}
-              type="button"
-              role="tab"
-              aria-selected={category === value}
-              className={`past-category ${category === value ? "selected" : ""}`}
-              onClick={() => setCategory(value)}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+        {tabs}
         <button type="button" className="past-refresh" disabled={loading} onClick={() => void read(category, true)}>
           更新
         </button>
@@ -105,11 +136,14 @@ function PastProblems({ onSelectProblem, marks }: Props) {
                   </th>
                   {row.cells.map((cell, index) =>
                     cell ? (
-                      <td key={shown.columns[index]} className={`past-cell ${cellClass(cell, markOf(marks, cell.problem))}`}>
+                      <td
+                        key={shown.columns[index]}
+                        className={`past-cell ${cellClass(cell, markOf(marks, cell.problem), retryOf(marks, cell.problem))}`}
+                      >
                         <button
                           type="button"
                           className="past-cell-button"
-                          title={cellTitle(cell, showStatus, markOf(marks, cell.problem))}
+                          title={cellTitle(cell, showStatus, markOf(marks, cell.problem), retryOf(marks, cell.problem))}
                           style={cell.difficulty ? { color: ratingColor(cell.difficulty.value) } : undefined}
                           onClick={() => onSelectProblem({ contest: row.contest, task: cell.problem })}
                         >
