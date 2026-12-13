@@ -378,7 +378,7 @@ fn var_name(base: &str, sub: Option<&str>) -> String {
 }
 
 // Rust の予約語（strict・reserved。edition 2024 の `gen` を含む）
-const KEYWORDS: &[&str] = &[
+pub(crate) const KEYWORDS: &[&str] = &[
     "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern",
     "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub",
     "ref", "return", "self", "static", "struct", "super", "trait", "true", "type", "unsafe", "use",
@@ -511,6 +511,8 @@ struct Format {
     used: Vec<String>,
     // 読めなかった（クエリ・読めない行）ときのコメントと注意
     stop: Option<Stop>,
+    // 間なしの格子の、items の番号ごとの列の数（input! では使わない。生成器が 1 行の文字の数に使う。Phase 35。D-259）
+    row_lengths: HashMap<usize, Len>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -581,7 +583,8 @@ fn read_format(lines: &[Vec<Item>], types: &Types) -> Format {
                     let ty = ty(&mut format.used, &base);
                     Kind::Array(rows, Box::new(Kind::Array(cols, Box::new(Kind::Value(ty)))))
                 } else {
-                    // 間なしの格子は、行ごとに文字の並びとして読む
+                    // 間なしの格子は、行ごとに文字の並びとして読む。列の数は生成器のために残す
+                    format.row_lengths.insert(format.items.len(), cols);
                     Kind::Array(rows, Box::new(Kind::Value(Ty::Chars)))
                 };
                 format.cpp_names.push(vec![base.clone()]);
@@ -1221,16 +1224,13 @@ pub fn generate(statement_html: &str, samples: &[Sample]) -> Result<Generated, S
     generate_for(statement_html, samples, Language::Rust)
 }
 
-// language の書き方で作る（C++ は宣言と cin の行。D-213。Python は行ごとに input() で読む行。D-227）
-pub fn generate_for(
-    statement_html: &str,
-    samples: &[Sample],
-    language: Language,
-) -> Result<Generated, String> {
+// 問題文の「入力」の区画の pre（行ごとの字句）と、「制約」の区画の行。
+// 区画は problem.rs の sections で見分ける（Phase 32。D-256。古い ABC の見出しの置き方も読む）。
+// Phase 35（D-259）で、生成器のための読み取り（read_shape）と分け合うために generate_for から分けた（動きは同じ）
+fn statement_parts(statement_html: &str) -> (Vec<Vec<Vec<Item>>>, Vec<String>) {
     let document = Document::from(statement_html);
     let mut pres: Vec<Vec<Vec<Item>>> = Vec::new();
     let mut constraints: Vec<String> = Vec::new();
-    // 区画は problem.rs の sections で見分ける（Phase 32。D-256。古い ABC の見出しの置き方も読む）
     for (heading, section) in crate::problem::fragment_sections(&document) {
         let section = Selection::from(section);
         if heading == "入力" && pres.is_empty() {
@@ -1248,6 +1248,16 @@ pub fn generate_for(
                 .collect();
         }
     }
+    (pres, constraints)
+}
+
+// language の書き方で作る（C++ は宣言と cin の行。D-213。Python は行ごとに input() で読む行。D-227）
+pub fn generate_for(
+    statement_html: &str,
+    samples: &[Sample],
+    language: Language,
+) -> Result<Generated, String> {
+    let (pres, constraints) = statement_parts(statement_html);
     let Some(first) = pres.first() else {
         return Err("問題文に「入力」の形式が見つかりません".to_string());
     };
@@ -1436,10 +1446,671 @@ pub fn generate_for(
     })
 }
 
+// ---- 生成器のための読み取り（Phase 35。元の版の D-259。docs/windows-features-plan.md 18 章・F21） ----
+//
+// generate_for と同じ読み取り（read_format・read_types）の結果を、生成器（gen_template.rs）が使う形にする。
+// input! の行を作る所は変えない。足すのは、制約の下限と上限（数か、先に出てきた変数）・文字の選択肢・満たしていない制約の行
+
+// 生成する値の種類
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GenKind {
+    Int,
+    Real,
+    Char,
+    Str,
+}
+
+// 長さの式（coef × 名前 + offset。名前がなければ offset だけ）。key は小文字の名前（Rust）、name は問題文のままの名前（C++・Python）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct GenLen {
+    pub key: Option<String>,
+    pub name: Option<String>,
+    pub coef: i64,
+    pub offset: i64,
+}
+
+// 上限にする、先に出てきた値（1 つの値の変数）と、足す数（「<」なら −1）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct GenCap {
+    pub key: String,
+    pub name: String,
+    pub offset: i64,
+}
+
+// 生成する 1 つの値（1 つの値か、並び・格子の 1 つのます）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct GenVar {
+    // 小文字の名前（Rust の変数）
+    pub key: String,
+    // 問題文のままの名前（C++・Python の変数。定数の名前の元）
+    pub name: String,
+    pub kind: GenKind,
+    // 長さ・個数・ケースの数に使う値か
+    pub count: bool,
+    // 制約から読んだ下限・上限の数（「<」は 1 ずらしたもの）
+    pub lower: Option<i64>,
+    pub upper: Option<i64>,
+    // 上限が先に出てきた値のとき、その値
+    pub cap: Option<GenCap>,
+    // 文字の選択肢（「. または #」「L, R のいずれか」）
+    pub choices: Option<Vec<String>>,
+    // 定数の横に書く制約の行
+    pub comment: Option<String>,
+}
+
+// 形式の 1 つの並び
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum GenItem {
+    // 1 行の値（N K）
+    Line(Vec<GenVar>),
+    // 横の列（A_1 … A_N）
+    Row {
+        var: GenVar,
+        len: GenLen,
+    },
+    // 縦の並び（X_1 Y_1 / ⋮ / X_N Y_N）
+    Column {
+        vars: Vec<GenVar>,
+        len: GenLen,
+    },
+    // 格子（間ありは 1 ますずつ、間なしは 1 行を列の数の文字で）
+    Grid {
+        var: GenVar,
+        rows: GenLen,
+        cols: GenLen,
+        spaced: bool,
+    },
+}
+
+// 形式を最後まで読めなかったとき
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum GenStop {
+    // クエリ（数の名前。問題文のまま）
+    Query(String),
+    // テストケースの形式を読めない
+    Cases,
+    // 読めない行（place は「入力の形式」か「1 ケースの形式」、line は 1 始まり）
+    Unreadable { place: &'static str, line: usize },
+}
+
+// 生成器のための形
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Shape {
+    // テストケースが複数のとき、ケースの数の値
+    pub cases: Option<GenVar>,
+    // 1 ケース（複数でなければ入力全体）の並び
+    pub items: Vec<GenItem>,
+    pub stop: Option<GenStop>,
+    // 満たしていない制約の行（問題文のまま）
+    pub unmet: Vec<String>,
+}
+
+// 不等号の目印（生成器の読み取りの中だけで使う。≤ と < を分ける）
+const LE: char = '\u{3}';
+const LT: char = '\u{4}';
+const NE: char = '\u{5}';
+
+// 不等号を目印にする。`\le` は `\left` などの頭と間違えないよう、次が英字でないときだけ
+fn mark_relations(line: &str) -> String {
+    let chars: Vec<char> = line.chars().collect();
+    let mut result = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\\' {
+            let start = i + 1;
+            let mut end = start;
+            while end < chars.len() && chars[end].is_ascii_alphabetic() {
+                end += 1;
+            }
+            let word: String = chars[start..end].iter().collect();
+            let mark = match word.as_str() {
+                "leq" | "leqq" | "le" | "leqslant" => Some(LE),
+                "lt" => Some(LT),
+                "neq" | "ne" => Some(NE),
+                _ => None,
+            };
+            if let Some(mark) = mark {
+                result.push(mark);
+                i = end;
+                continue;
+            }
+            result.extend(&chars[i..end]);
+            i = end.max(i + 1);
+            continue;
+        }
+        match c {
+            '≦' | '≤' => result.push(LE),
+            '<' => result.push(LT),
+            '≠' => result.push(NE),
+            _ => result.push(c),
+        }
+        i += 1;
+    }
+    result
+}
+
+// 数の式（`10`・`-10^9`・`2 \times 10^5`・`10^{18}`・`−5`）。読めなければ None
+fn bound_number(text: &str) -> Option<i64> {
+    let text: String = text
+        .replace("\\times", "*")
+        .replace("\\cdot", "*")
+        .replace('×', "*")
+        .replace('−', "-")
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '{' && *c != '}')
+        .collect();
+    let (negative, body) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text.as_str()),
+    };
+    if body.is_empty() {
+        return None;
+    }
+    let mut value: i128 = 1;
+    for term in body.split('*') {
+        let (base, exponent) = term.split_once('^').unwrap_or((term, "1"));
+        if !is_const(base) || !is_const(exponent) {
+            return None;
+        }
+        let base: i128 = base.parse().ok()?;
+        let exponent: u32 = exponent.parse().ok()?;
+        value = value.checked_mul(base.checked_pow(exponent)?)?;
+    }
+    i64::try_from(if negative { -value } else { value }).ok()
+}
+
+// 変数だけの区切り（`N`・`N, K`・`|A|`）なら、名前と、絶対値の形か
+fn variable_list(segment: &str) -> Option<(Vec<String>, bool)> {
+    let segment = segment.trim();
+    if let Some(inner) = segment.strip_prefix('|').and_then(|s| s.strip_suffix('|')) {
+        let inner = inner.trim();
+        return (!inner.is_empty() && inner.chars().all(|c| c.is_ascii_alphabetic()))
+            .then(|| (vec![inner.to_string()], true));
+    }
+    let names: Vec<String> = segment
+        .split([',', '、'])
+        .map(|part| part.trim().to_string())
+        .collect();
+    (!names.is_empty()
+        && names
+            .iter()
+            .all(|name| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphabetic())))
+    .then_some((names, false))
+}
+
+// 1 つの不等式の並びを、区切りと、間の不等号（LE・LT・NE）に分ける
+fn relation_chain(chain: &str) -> (Vec<String>, Vec<char>) {
+    let mut segments = vec![String::new()];
+    let mut marks = Vec::new();
+    for c in chain.chars() {
+        if c == LE || c == LT || c == NE {
+            marks.push(c);
+            segments.push(String::new());
+        } else if let Some(last) = segments.last_mut() {
+            last.push(c);
+        }
+    }
+    (segments, marks)
+}
+
+// 制約の行を、括弧と句点で分けた不等式の並びにする（添字は外す）
+fn relation_chains(line: &str) -> Vec<(Vec<String>, Vec<char>)> {
+    mark_relations(&strip_subscripts(line))
+        .split(['(', ')', '（', '）', '．', '。'])
+        .map(relation_chain)
+        .filter(|(segments, _)| segments.len() >= 2)
+        .collect()
+}
+
+// 変数ごとの下限と上限（制約の行から読んだもの）
+#[derive(Debug, Default, Clone, PartialEq)]
+struct Bounds {
+    lower: Option<i64>,
+    upper: Option<i64>,
+    // 上限になりうる変数（問題文のままの名前）と足す数。右へ読んだ順
+    upper_vars: Vec<(String, i64)>,
+    // 最初に読んだ行
+    line: Option<String>,
+}
+
+// 制約の行から、変数ごとの下限・上限を読む（「<」は 1 ずらす。`|A_i| \leq 5` は −5〜5）
+fn read_bounds(constraints: &[String]) -> HashMap<String, Bounds> {
+    let mut bounds: HashMap<String, Bounds> = HashMap::new();
+    for line in constraints {
+        for (segments, marks) in relation_chains(line) {
+            for (index, segment) in segments.iter().enumerate() {
+                let Some((names, absolute)) = variable_list(segment) else {
+                    continue;
+                };
+                if marks[index.saturating_sub(1)..index.min(marks.len())]
+                    .iter()
+                    .chain(marks.get(index))
+                    .any(|m| *m == NE)
+                {
+                    continue;
+                }
+                // 下限：左へ、数が出てくるまで（変数だけの区切りは越える）
+                let mut lower = None;
+                let mut shift = 0;
+                for j in (0..index).rev() {
+                    if marks[j] == NE {
+                        break;
+                    }
+                    shift += i64::from(marks[j] == LT);
+                    let text = segments[j].rsplit([',', '、']).next().unwrap_or("");
+                    if let Some(value) = bound_number(text) {
+                        lower = value.checked_add(shift);
+                        break;
+                    }
+                    if variable_list(&segments[j]).is_none() {
+                        break;
+                    }
+                }
+                // 上限：右へ。変数は候補にして読み続け、数が出てきたら止める
+                let mut upper = None;
+                let mut upper_vars = Vec::new();
+                let mut shift = 0;
+                for j in index + 1..segments.len() {
+                    if marks[j - 1] == NE {
+                        break;
+                    }
+                    shift += i64::from(marks[j - 1] == LT);
+                    let text = segments[j].split([',', '、']).next().unwrap_or("");
+                    if let Some(value) = bound_number(text) {
+                        upper = value.checked_sub(shift);
+                        break;
+                    }
+                    match Len::parse(text.trim()).filter(|len| len.coef == 1) {
+                        Some(Len {
+                            cpp: Some(name),
+                            offset,
+                            ..
+                        }) => upper_vars.push((name, offset - shift)),
+                        _ => break,
+                    }
+                }
+                if absolute {
+                    lower = upper.map(|u| -u);
+                }
+                for name in names {
+                    let entry = bounds.entry(name).or_default();
+                    entry.lower = match (entry.lower, lower) {
+                        (Some(a), Some(b)) => Some(a.max(b)),
+                        (a, b) => a.or(b),
+                    };
+                    entry.upper = match (entry.upper, upper) {
+                        (Some(a), Some(b)) => Some(a.min(b)),
+                        (a, b) => a.or(b),
+                    };
+                    entry.upper_vars.extend(upper_vars.iter().cloned());
+                    if entry.line.is_none() && (lower.is_some() || upper.is_some()) {
+                        entry.line = Some(line.clone());
+                    }
+                }
+            }
+        }
+    }
+    bounds
+}
+
+// 「は」のあとの文から、文字の選択肢を読む：「. または # である」「0 と 1 からなる」「L, R のいずれか」（F21 の 2 の d）
+fn character_choices(tail: &str) -> Option<Vec<String>> {
+    let before = |marker: &str| tail.split(marker).next().filter(|_| tail.contains(marker));
+    let list = before("のいずれか")
+        .or_else(|| before("からなる"))
+        .or_else(|| {
+            tail.contains("または")
+                .then(|| tail.split("である").next().unwrap_or(tail))
+        })?;
+    let items: Vec<String> = list
+        .split([',', '、'])
+        .flat_map(|part| part.split("または"))
+        .flat_map(|part| part.split('と'))
+        .map(|part| {
+            part.trim()
+                .trim_matches(|c| c == '`' || c == '"' || c == '\'')
+                .to_string()
+        })
+        .filter(|part| !part.is_empty())
+        .collect();
+    (!items.is_empty()
+        && items
+            .iter()
+            .all(|item| item.is_ascii() && !item.contains(char::is_whitespace)))
+    .then_some(items)
+}
+
+// 変数ごとの文字の選択肢と、読んだ行
+fn read_char_sets(
+    constraints: &[String],
+    bases: &HashSet<String>,
+) -> HashMap<String, (Vec<String>, String)> {
+    let mut sets = HashMap::new();
+    for line in constraints {
+        let stripped = strip_subscripts(line);
+        let Some(position) = stripped.find('は') else {
+            continue;
+        };
+        let (head, tail) = stripped.split_at(position);
+        let Some(choices) = character_choices(&tail['は'.len_utf8()..]) else {
+            continue;
+        };
+        for base in bases.iter().filter(|base| mentions(head, base)) {
+            sets.entry(base.clone())
+                .or_insert_with(|| (choices.clone(), line.clone()));
+        }
+    }
+    sets
+}
+
+// 満たしていない制約の語（F21 の 4。あとで足せる）
+const UNMET_WORDS: &[&str] = &[
+    "異なる",
+    "順列",
+    "木",
+    "連結",
+    "単純",
+    "自己ループ",
+    "多重辺",
+    "互いに素",
+    "素数",
+    "偶数",
+    "奇数",
+    "倍数",
+    "回文",
+    "総和",
+    "\\sum",
+    "Σ",
+    "保証",
+];
+
+// 満たしていない制約の行：語を含む行と、値どうしの関係の行。order は形式に出てくる変数の順、
+// scalars は 1 つの値の変数の順（上限にできるもの）。`X \leq N` で N が X より先に出てくる 1 つの値なら、上限で満たすので出さない
+fn unmet_constraints(
+    constraints: &[String],
+    order: &HashMap<String, usize>,
+    scalars: &HashMap<String, usize>,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    for line in constraints {
+        let by_word = UNMET_WORDS.iter().any(|word| line.contains(word));
+        let by_relation = relation_chains(line).iter().any(|(segments, marks)| {
+            let vars: Vec<Option<Vec<String>>> = segments
+                .iter()
+                .map(|segment| {
+                    variable_list(segment)
+                        .map(|(names, _)| names)
+                        .filter(|names| names.iter().all(|name| order.contains_key(name)))
+                })
+                .collect();
+            marks.iter().enumerate().any(|(j, mark)| {
+                let (Some(left), Some(right)) = (&vars[j], &vars[j + 1]) else {
+                    return false;
+                };
+                if *mark == NE {
+                    return true;
+                }
+                let capped = right.len() == 1
+                    && scalars.get(&right[0]).is_some_and(|at| {
+                        left.iter()
+                            .all(|name| order.get(name).is_some_and(|other| at < other))
+                    });
+                !capped
+            })
+        });
+        if (by_word || by_relation) && !lines.contains(line) {
+            lines.push(line.clone());
+        }
+    }
+    lines
+}
+
+// 問題文のままの名前（`S_X`）の、変数の名前（`S`）
+fn base_name(name: &str) -> String {
+    name.chars()
+        .take_while(|c| c.is_ascii_alphabetic())
+        .collect()
+}
+
+fn gen_len(len: &Len) -> GenLen {
+    GenLen {
+        key: len.name.clone(),
+        name: len.cpp.clone(),
+        coef: len.coef,
+        offset: len.offset,
+    }
+}
+
+fn len_keys(kind: &Kind, keys: &mut HashSet<String>) {
+    if let Kind::Array(len, inner) = kind {
+        if let Some(name) = &len.name {
+            keys.insert(name.clone());
+        }
+        len_keys(inner, keys);
+    }
+}
+
+// 問題文から、生成器のための形を読む（Phase 35。D-259）。samples は、1 文字の格子を行ごとの文字列で出すかを決めるのに使う（generate_for と同じ）
+pub(crate) fn read_shape(statement_html: &str, samples: &[Sample]) -> Result<Shape, String> {
+    let (pres, constraints) = statement_parts(statement_html);
+    let Some(first) = pres.first() else {
+        return Err("問題文に「入力」の形式が見つかりません".to_string());
+    };
+    let mut bases = bases_of(first);
+    if let Some(second) = pres.get(1) {
+        bases.extend(bases_of(second));
+    }
+    let types = read_types(&constraints, &bases);
+    let top = read_format(first, &types);
+    let (cases, body, place) = match &top.stop {
+        Some(Stop::Cases(count))
+            if top.items.len() == 1 && top.items[0].0 == *count && pres.len() >= 2 =>
+        {
+            let name = top.cpp_names[0][0].clone();
+            (
+                Some((count.clone(), name)),
+                read_format(&pres[1], &types),
+                "1 ケースの形式",
+            )
+        }
+        _ => (None, top, "入力の形式"),
+    };
+    let main_items = cases
+        .as_ref()
+        .map(|(key, _)| vec![(key.clone(), Kind::Value(Ty::Usize))]);
+    let complete = body.stop.is_none();
+    let fits = |items: &[(String, Kind)]| {
+        !samples.is_empty()
+            && samples
+                .iter()
+                .all(|s| check_sample(main_items.as_deref(), items, complete, &s.input).is_ok())
+    };
+    // 形式では間ありの 1 文字の格子が、入力例では行ごとの文字列なら、行ごとに出す
+    let rows_as_text =
+        char_grid_as_rows(&body.items).is_some_and(|rows| !fits(&body.items) && fits(&rows));
+
+    let bounds = read_bounds(&constraints);
+    let char_sets = read_char_sets(&constraints, &bases);
+    let mut counts: HashSet<String> = HashSet::new();
+    for (_, kind) in &body.items {
+        len_keys(kind, &mut counts);
+    }
+    if let Some((key, _)) = &cases {
+        counts.insert(key.clone());
+    }
+    if let Some(Stop::Query(count)) = &body.stop {
+        counts.insert(count.clone());
+    }
+    // 先に出てきた 1 つの値（上限にできるもの）：問題文のままの名前 → (key, name)
+    let mut seen: HashMap<String, (String, String)> = HashMap::new();
+    let mut order: HashMap<String, usize> = HashMap::new();
+    let mut scalar_order: HashMap<String, usize> = HashMap::new();
+    let make = |key: &str, name: &str, ty: Ty, seen: &HashMap<String, (String, String)>| {
+        let base = base_name(name);
+        let kind = match ty {
+            Ty::Usize | Ty::I64 => GenKind::Int,
+            Ty::F64 => GenKind::Real,
+            Ty::Char => GenKind::Char,
+            Ty::Chars => GenKind::Str,
+        };
+        let found = bounds.get(name).or_else(|| bounds.get(&base));
+        let cap = found.and_then(|b| {
+            b.upper_vars.iter().find_map(|(var, offset)| {
+                seen.get(var).map(|(key, name)| GenCap {
+                    key: key.clone(),
+                    name: name.clone(),
+                    offset: *offset,
+                })
+            })
+        });
+        let set = char_sets.get(&base);
+        let (choices, comment) = match kind {
+            GenKind::Char | GenKind::Str => (
+                set.map(|(choices, _)| choices.clone()),
+                set.map(|(_, line)| line.clone()),
+            ),
+            GenKind::Int | GenKind::Real => (None, found.and_then(|b| b.line.clone())),
+        };
+        GenVar {
+            key: key.to_string(),
+            name: name.to_string(),
+            kind,
+            count: counts.contains(key),
+            lower: found.and_then(|b| b.lower),
+            upper: found.and_then(|b| b.upper),
+            cap,
+            choices,
+            comment,
+        }
+    };
+    let mut note_order = |name: &str, scalar: bool, order: &mut HashMap<String, usize>| {
+        let next = order.len();
+        order.entry(base_name(name)).or_insert(next);
+        if scalar {
+            let next = scalar_order.len();
+            scalar_order.entry(base_name(name)).or_insert(next);
+        }
+    };
+
+    let cases_var = cases.as_ref().map(|(key, name)| {
+        let var = make(key, name, Ty::Usize, &seen);
+        note_order(name, true, &mut order);
+        seen.insert(name.clone(), (key.clone(), name.clone()));
+        var
+    });
+    let mut items = Vec::new();
+    let mut i = 0;
+    while i < body.items.len() {
+        let (key, kind) = &body.items[i];
+        let names = &body.cpp_names[i];
+        match (body.layouts[i], kind) {
+            (Layout::Line(line), _) => {
+                let mut vars = Vec::new();
+                while i < body.items.len() && body.layouts[i] == Layout::Line(line) {
+                    let (key, kind) = &body.items[i];
+                    let name = &body.cpp_names[i][0];
+                    let ty = match kind {
+                        Kind::Value(ty) => *ty,
+                        _ => Ty::I64,
+                    };
+                    vars.push(make(key, name, ty, &seen));
+                    note_order(name, true, &mut order);
+                    seen.insert(name.clone(), (key.clone(), name.clone()));
+                    i += 1;
+                }
+                items.push(GenItem::Line(vars));
+                continue;
+            }
+            (Layout::Row, Kind::Array(len, inner)) => {
+                let ty = match &**inner {
+                    Kind::Value(ty) => *ty,
+                    _ => Ty::I64,
+                };
+                items.push(GenItem::Row {
+                    var: make(key, &names[0], ty, &seen),
+                    len: gen_len(len),
+                });
+                note_order(&names[0], false, &mut order);
+            }
+            (Layout::Column, Kind::Array(len, inner)) => {
+                let tys: Vec<Ty> = match &**inner {
+                    Kind::Value(ty) => vec![*ty],
+                    Kind::Tuple(tys) => tys.clone(),
+                    Kind::Array(..) => vec![Ty::I64],
+                };
+                let vars = names
+                    .iter()
+                    .zip(tys)
+                    .map(|(name, ty)| make(&name.to_ascii_lowercase(), name, ty, &seen))
+                    .collect();
+                for name in names {
+                    note_order(name, false, &mut order);
+                }
+                items.push(GenItem::Column {
+                    vars,
+                    len: gen_len(len),
+                });
+            }
+            (Layout::Grid, Kind::Array(rows, inner)) => {
+                let item = match &**inner {
+                    Kind::Array(cols, cell) => {
+                        let ty = match &**cell {
+                            Kind::Value(ty) => *ty,
+                            _ => Ty::I64,
+                        };
+                        let text = rows_as_text && ty == Ty::Char;
+                        GenItem::Grid {
+                            var: make(key, &names[0], if text { Ty::Chars } else { ty }, &seen),
+                            rows: gen_len(rows),
+                            cols: gen_len(cols),
+                            spaced: !text,
+                        }
+                    }
+                    _ => match body.row_lengths.get(&i) {
+                        Some(cols) => GenItem::Grid {
+                            var: make(key, &names[0], Ty::Chars, &seen),
+                            rows: gen_len(rows),
+                            cols: gen_len(cols),
+                            spaced: false,
+                        },
+                        None => GenItem::Column {
+                            vars: vec![make(key, &names[0], Ty::Chars, &seen)],
+                            len: gen_len(rows),
+                        },
+                    },
+                };
+                note_order(&names[0], false, &mut order);
+                items.push(item);
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let stop = match &body.stop {
+        None => None,
+        Some(Stop::Query(count)) => Some(GenStop::Query(
+            seen.values()
+                .find(|(key, _)| key == count)
+                .map(|(_, name)| name.clone())
+                .unwrap_or_else(|| count.clone()),
+        )),
+        Some(Stop::Cases(_)) => Some(GenStop::Cases),
+        Some(Stop::Unreadable(line)) => Some(GenStop::Unreadable { place, line: *line }),
+    };
+    let unmet = unmet_constraints(&constraints, &order, &scalar_order);
+    Ok(Shape {
+        cases: cases_var,
+        items,
+        stop,
+        unmet,
+    })
+}
+
 // ---- C++ の書き方（Phase 17 作業 8。D-213） ----
 
 // C++ の予約語（C++23。代わりの綴り `and` などを含む）
-const CPP_KEYWORDS: &[&str] = &[
+pub(crate) const CPP_KEYWORDS: &[&str] = &[
     "alignas",
     "alignof",
     "and",
@@ -1546,7 +2217,7 @@ fn cpp_type(ty: Ty) -> &'static str {
 
 // Python の予約語（ソフトキーワードを含む）と、作るコードで使う組み込みの名前（同じ名前の変数を作ると、
 // あとの行で使えなくなる。D-227）
-const PYTHON_KEYWORDS: &[&str] = &[
+pub(crate) const PYTHON_KEYWORDS: &[&str] = &[
     "False", "None", "True", "and", "as", "assert", "async", "await", "break", "case", "class",
     "continue", "def", "del", "elif", "else", "except", "finally", "float", "for", "from",
     "global", "if", "import", "in", "input", "int", "is", "lambda", "list", "map", "match",

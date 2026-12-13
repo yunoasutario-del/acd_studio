@@ -1934,6 +1934,30 @@ pub async fn restart_package(
     .map_err(|_| "白紙から解き直せません".to_string())?
 }
 
+// 生成器と愚直解を作る（Phase 35。D-259。F21 の 8）。前に作ったパッケージの examples/ に gen.*・naive.* を、なければ置く（上書きしない）。
+// 愚直解は、パッケージの言語のテンプレート（入れる設定なら、保存してある問題文から入力のコードも）。問題は、画面から渡さず、
+// パッケージのフォルダから決めて、保存してあるものを読む（読みに行かない）。ファイルを書くだけで、コードは動かさない
+#[tauri::command]
+pub async fn create_random_programs(
+    target: Target,
+    app: AppHandle,
+    workspace: State<'_, Workspace>,
+) -> Result<scaffold::RandomPrograms, String> {
+    let root = workspace.root()?;
+    let dir = resolve(&root, &target.package).map_err(|error| error.to_string())?;
+    let app_dir = app_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let control = app.state::<ScaffoldControl>();
+        let _running = control.begin()?;
+        let template = template_for_language(&app_dir, target.language)?;
+        let problem = problem::package_problem(&app_dir, &target.package)
+            .and_then(|id| problem::load_saved(&app_dir, &id).ok());
+        scaffold::create_random_programs(&root, &dir, target.language, problem.as_ref(), &template)
+    })
+    .await
+    .map_err(|_| "生成器と愚直解を作れません".to_string())?
+}
+
 // コンテストの問題をすべて、作業領域の直下の `<コンテスト>/` に作る（Phase 7a。D-151）。
 // 問題の一覧を読み、問題のページを 1 問ずつ取る（1 秒あける・保存してあれば使う）。経過は on_event で送る。止めるのは stop_scaffold
 #[tauri::command]

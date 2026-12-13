@@ -160,6 +160,22 @@ pub struct PackageResult {
     pub input: Option<String>,
     // 作ったあとに開くファイル（例：abc480/abc480_a/src/main.rs、C++ なら abc480/abc480_a/main.cpp）
     pub main: String,
+    // 生成器と愚直解（examples/gen.*・naive.*。Phase 35。D-259）。前からある created・existed には混ぜない
+    pub random: RandomPrograms,
+}
+
+// 生成器と愚直解を置いた結果（Phase 35。D-259。F21 の 7）。パスは作業領域のルートからの相対パス
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RandomPrograms {
+    // 新しく作ったファイル
+    pub created: Vec<String>,
+    // すでにあったので、そのままにしたファイル（上書きしない）
+    pub existed: Vec<String>,
+    // 置けなかった理由（作るときは、main・test/ は作ったまま）
+    pub error: Option<String>,
+    // 生成器についての知らせ（問題文がない・形式を読めなかった）
+    pub note: Option<String>,
 }
 
 fn relative(root: &Path, path: &Path) -> String {
@@ -479,6 +495,10 @@ pub fn write_package(
         Ok(())
     })();
     result.error = outcome.err();
+    // 生成器と愚直解（Phase 35。D-259）：main と test/ を作れたときに、なければ置く（F21 の 5）
+    if result.error.is_none() {
+        result.random = write_random_programs(root, &dir, Some(problem), template);
+    }
     result
 }
 
@@ -527,8 +547,9 @@ pub enum ScaffoldEvent {
         task: String,
     },
     // 1 問の結果
+    // 結果は大きいので Box に入れる（Phase 35 で random を足して、ほかの知らせとの大きさの差が大きくなったため。送る形は同じ）
     Finished {
-        result: PackageResult,
+        result: Box<PackageResult>,
     },
 }
 
@@ -584,7 +605,7 @@ pub fn create_contest(
             },
         };
         on_event(ScaffoldEvent::Finished {
-            result: result.clone(),
+            result: Box::new(result.clone()),
         });
         packages.push(result);
     }
@@ -813,6 +834,111 @@ pub fn restart_package(
         old,
         input,
     })
+}
+
+// ---- 生成器と愚直解（Phase 35。元の版の D-259。docs/windows-features-plan.md 18 章・F21） ----
+
+//
+// ランダムテスト（random.rs。D-143）の生成器 examples/gen.* と愚直解 examples/naive.* を、なければ置く（create_new。上書きしない）。
+// 生成器は gen_template.rs、愚直解は作るときの main と同じ中身（initial_main。F21 の 6）。
+// examples/ は、パッケージの中のふつうのフォルダであること（リンク・reparse point・ファイルなら断る。Phase 34 の old/ と同じ。F21 の 7）
+
+// 生成器と愚直解を置くフォルダ（パッケージの中）
+pub const EXAMPLES_DIR: &str = "examples";
+
+// dir（パッケージのフォルダ）の examples/ に、生成器と愚直解を置く。置けなかった理由は error に入れる
+fn write_random_programs(
+    root: &Path,
+    dir: &Path,
+    problem: Option<&Problem>,
+    template: &Template,
+) -> RandomPrograms {
+    let mut result = RandomPrograms::default();
+    let outcome = (|| -> Result<(), String> {
+        let examples = dir.join(EXAMPLES_DIR);
+        match std::fs::symlink_metadata(&examples) {
+            Ok(meta) if !plain_entry(&meta) || !meta.is_dir() => {
+                return Err(format!(
+                    "パッケージの中の「{EXAMPLES_DIR}」がふつうのフォルダでないので、生成器と愚直解を置けません"
+                ));
+            }
+            Ok(_) => {}
+            Err(_) => std::fs::create_dir(&examples)
+                .map_err(|_| format!("「{EXAMPLES_DIR}」のフォルダを作れません"))?,
+        }
+        let package = dir
+            .canonicalize()
+            .map_err(|_| "パッケージのフォルダが見つかりません".to_string())?;
+        if !examples
+            .canonicalize()
+            .is_ok_and(|real| real.starts_with(&package))
+        {
+            return Err(format!("「{EXAMPLES_DIR}」がパッケージの外にあります"));
+        }
+        let extension = main_extension(template.language);
+        let (generator, note) = crate::gen_template::generator(problem, template.language);
+        result.note = note;
+        let (naive, _) = initial_main(problem, template);
+        for (name, content) in [
+            (format!("gen.{extension}"), generator),
+            (format!("naive.{extension}"), naive),
+        ] {
+            let path = examples.join(&name);
+            let shown = relative(root, &path);
+            if write_new(&path, &content).map_err(|error| format!("「{shown}」を{error}"))? {
+                result.created.push(shown);
+            } else {
+                result.existed.push(shown);
+            }
+        }
+        Ok(())
+    })();
+    result.error = outcome.err();
+    result
+}
+
+// 生成器と愚直解を置けるパッケージか（画面から来たパッケージを信じない。白紙から解き直すと同じ考え方）。
+// 作業領域の中の、language のパッケージ（しるしのファイルがある）であること。Rust で src/bin/ にファイルがあるパッケージは、
+// 生成器と愚直解の名前（gen・naive はバイナリが 1 つのときだけ使える。random.rs の pick_programs）が決まらないので断る（F21 の 8）
+fn random_target(root: &Path, dir: &Path, language: Language) -> Result<PathBuf, String> {
+    let dir = dir
+        .canonicalize()
+        .map_err(|_| "パッケージのフォルダが見つかりません".to_string())?;
+    if !dir.starts_with(root) {
+        return Err("パッケージが作業領域の外にあります".to_string());
+    }
+    if !language.is_package(&dir) {
+        return Err(format!(
+            "{} のパッケージではないので、生成器と愚直解を作れません",
+            language.label()
+        ));
+    }
+    if language == Language::Rust
+        && std::fs::read_dir(dir.join("src").join("bin"))
+            .is_ok_and(|mut entries| entries.next().is_some())
+    {
+        return Err(
+            "src/bin/ にファイルがあるパッケージでは、生成器と愚直解（examples/gen.rs・naive.rs）の名前が決まらないので作れません"
+                .to_string(),
+        );
+    }
+    Ok(dir)
+}
+
+// 前に作ったパッケージに、生成器と愚直解を置く（「…」の「生成器と愚直解を作る」）。problem は保存してある問題（なければ None。
+// 生成器はコメントだけになる）、template はパッケージの言語の雛形
+pub fn create_random_programs(
+    root: &Path,
+    dir: &Path,
+    language: Language,
+    problem: Option<&Problem>,
+    template: &Template,
+) -> Result<RandomPrograms, String> {
+    if template.language != language {
+        return Err("テンプレートの言語がパッケージの言語と違います".to_string());
+    }
+    let dir = random_target(root, dir, language)?;
+    Ok(write_random_programs(root, &dir, problem, template))
 }
 
 // ---- アプリの中の状態 ----
@@ -2000,5 +2126,239 @@ mod tests {
             read(&python.join("old").join("main-20261212-101500.py")),
             "old python\n"
         );
+    }
+
+    // ---- 生成器と愚直解（Phase 35。D-259。18 章・F21） ----
+
+    // 偽の問題文（N と A_1 … A_N。実際の問題文は使わない）
+    fn random_problem() -> Problem {
+        let mut sample = problem(&[("3\n1 2 3\n", "6\n")]);
+        sample.statement_html = "<section><h3>制約</h3><ul><li><var>1 \\leq N \\leq 100</var></li><li><var>1 \\leq A_i \\leq 10</var></li></ul></section>\
+             <section><h3>入力</h3><pre><var>N</var>\n<var>A_1</var> <var>\\ldots</var> <var>A_N</var></pre></section>"
+            .to_string();
+        sample
+    }
+
+    fn random_template(language: Language) -> Template {
+        let mut template = restart_template(language);
+        template.main_rs =
+            "fn solve() {\n    input! {\n    }\n}\n\nfn main() {\n    solve();\n}\n".to_string();
+        template.main_py = DEFAULT_MAIN_PY.to_string();
+        template.main_cpp = DEFAULT_MAIN_CPP.to_string();
+        template.fill = Some(FillInput { main_loop: false });
+        template
+    }
+
+    // AC35-01・03・09：作るとき、examples/gen.*・naive.* を置く。naive は main と同じ中身（設定なら入力のコードも）。
+    // もう一度作っても、書き換えた gen は変えない（create_new）。前からある一覧（created・existed）には混ぜない
+    #[test]
+    fn places_random_programs_when_creating_a_package() {
+        let root = TempDir::new("random-create");
+        let id = ProblemId::new("abc990", "abc990_a").unwrap();
+        let sample = random_problem();
+        let load = |_: &ProblemId| Ok(sample.clone());
+        for (language, task, main, ext) in [
+            (Language::Rust, "abc990_a", "src/main.rs", "rs"),
+            (Language::Cpp, "abc990_b", "main.cpp", "cpp"),
+            (Language::Python, "abc990_c", "main.py", "py"),
+        ] {
+            let id = ProblemId::new(&id.contest, task).unwrap();
+            let template = random_template(language);
+            let created = create_problem(&root.0, &id, &template, &load).unwrap();
+            let package = created.package;
+            assert_eq!(package.error, None, "{task}");
+            let generator = format!("abc990/{task}/examples/gen.{ext}");
+            let naive = format!("abc990/{task}/examples/naive.{ext}");
+            assert_eq!(
+                package.random.created,
+                vec![generator.clone(), naive.clone()]
+            );
+            assert!(package.random.existed.is_empty());
+            assert_eq!(package.random.error, None);
+            assert!(!package.created.iter().any(|f| f.contains("examples/")));
+            let dir = root.0.join("abc990").join(task);
+            let naive_text = read(&dir.join("examples").join(format!("naive.{ext}")));
+            assert_eq!(naive_text, read(&dir.join(main)), "{task}");
+            let gen_text = read(&dir.join("examples").join(format!("gen.{ext}")));
+            assert!(gen_text.contains("満たしていない制約"), "{gen_text}");
+            assert!(!gen_text.contains('\r') && !naive_text.contains('\r'));
+            // AC35-09：書き換えた gen は、もう一度作っても変わらない
+            std::fs::write(
+                dir.join("examples").join(format!("gen.{ext}")),
+                "// 書き換えた\n",
+            )
+            .unwrap();
+            let again = create_problem(&root.0, &id, &template, &load)
+                .unwrap()
+                .package;
+            assert!(again.random.created.is_empty());
+            assert_eq!(again.random.existed, vec![generator, naive]);
+            assert_eq!(
+                read(&dir.join("examples").join(format!("gen.{ext}"))),
+                "// 書き換えた\n"
+            );
+        }
+    }
+
+    // AC35-08：前に作った（examples/ のない）フォルダに置く。もう一度押すと、すでにあるので作らない。
+    // 愚直解は、今の main ではなく、作るときの main（F21 の 6）。問題文がなければ、コメントだけの生成器で知らせる（F21 の 8）
+    #[test]
+    fn places_random_programs_in_an_old_package() {
+        let root = TempDir::new("random-old");
+        restart_packages(&root.0);
+        let dir = root.0.join("abc990").join("abc990_c");
+        let template = random_template(Language::Python);
+        let problem = random_problem();
+        let first =
+            create_random_programs(&root.0, &dir, Language::Python, Some(&problem), &template)
+                .unwrap();
+        assert_eq!(
+            first.created,
+            vec![
+                "abc990/abc990_c/examples/gen.py",
+                "abc990/abc990_c/examples/naive.py"
+            ]
+        );
+        assert_eq!(first.error, None);
+        assert_eq!(first.note, None);
+        assert_eq!(read(&dir.join("main.py")), "old python\n");
+        let naive = read(&dir.join("examples").join("naive.py"));
+        assert_ne!(naive, "old python\n");
+        assert!(naive.contains("map(int, input().split())"), "{naive}");
+        let second =
+            create_random_programs(&root.0, &dir, Language::Python, Some(&problem), &template)
+                .unwrap();
+        assert!(second.created.is_empty());
+        assert_eq!(second.existed.len(), 2);
+        // 問題文が保存されていない
+        let cpp = root.0.join("abc990").join("abc990_b");
+        let bare = create_random_programs(
+            &root.0,
+            &cpp,
+            Language::Cpp,
+            None,
+            &random_template(Language::Cpp),
+        )
+        .unwrap();
+        assert_eq!(bare.created.len(), 2);
+        assert!(bare.note.is_some_and(|note| note.contains("問題文")));
+        assert!(read(&cpp.join("examples").join("gen.cpp")).contains("書き足してください"));
+    }
+
+    // F21 の 7・8：examples/ がファイル・リンクなら断る（作るときは main と test/ は作ったまま）。
+    // 決まった形のパッケージでなければ断る（ほかの言語・作業領域の外・src/bin/ のある Rust）
+    #[test]
+    fn refuses_unusual_places_for_random_programs() {
+        let root = TempDir::new("random-refuse");
+        let sample = random_problem();
+        let load = |_: &ProblemId| Ok(sample.clone());
+        let pkg = root.0.join("abc990").join("abc990_a");
+        std::fs::create_dir_all(&pkg).unwrap();
+        std::fs::write(pkg.join("examples"), "x").unwrap();
+        let id = ProblemId::new("abc990", "abc990_a").unwrap();
+        let created = create_problem(&root.0, &id, &random_template(Language::Rust), &load)
+            .unwrap()
+            .package;
+        assert_eq!(created.error, None);
+        assert!(pkg.join("src").join("main.rs").is_file());
+        assert!(pkg.join("test").join("sample-1.in").is_file());
+        assert!(
+            created
+                .random
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("ふつうのフォルダでない")),
+            "{:?}",
+            created.random
+        );
+        assert_eq!(read(&pkg.join("examples")), "x");
+        // ジャンクション（Windows）・シンボリックリンク（Unix）の examples/ も断る
+        let target = TempDir::new("random-refuse-target");
+        restart_packages(&root.0);
+        let python = root.0.join("abc990").join("abc990_c");
+        #[cfg(windows)]
+        let _link = crate::win::TestJunction::new(&python.join("examples"), &target.0);
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&target.0, python.join("examples")).unwrap();
+        let linked = create_random_programs(
+            &root.0,
+            &python,
+            Language::Python,
+            Some(&sample),
+            &random_template(Language::Python),
+        )
+        .unwrap();
+        assert!(
+            linked
+                .error
+                .is_some_and(|e| e.contains("ふつうのフォルダでない"))
+        );
+        assert_eq!(std::fs::read_dir(&target.0).unwrap().count(), 0);
+        // ほかの言語のパッケージ
+        let cpp = root.0.join("abc990").join("abc990_b");
+        assert!(
+            create_random_programs(
+                &root.0,
+                &cpp,
+                Language::Rust,
+                None,
+                &random_template(Language::Rust)
+            )
+            .is_err()
+        );
+        // src/bin/ にファイルがある Rust のパッケージ
+        let rust = root.0.join("abc990").join("abc990_a2");
+        std::fs::create_dir_all(rust.join("src").join("bin")).unwrap();
+        std::fs::write(rust.join("Cargo.toml"), "[package]\nname = \"abc990_a2\"\n").unwrap();
+        std::fs::write(rust.join("src").join("main.rs"), "fn main() {}\n").unwrap();
+        std::fs::write(rust.join("src").join("bin").join("b.rs"), "fn main() {}\n").unwrap();
+        let error = create_random_programs(
+            &root.0,
+            &rust,
+            Language::Rust,
+            None,
+            &random_template(Language::Rust),
+        )
+        .unwrap_err();
+        assert!(error.contains("src/bin/"), "{error}");
+        assert!(!rust.join("examples").exists());
+        // 作業領域の外
+        let outside = TempDir::new("random-outside");
+        restart_packages(&outside.0);
+        let other = outside.0.join("abc990").join("abc990_c");
+        assert!(
+            create_random_programs(
+                &root.0,
+                &other,
+                Language::Python,
+                None,
+                &random_template(Language::Python)
+            )
+            .is_err()
+        );
+        assert!(!other.join("examples").exists());
+    }
+
+    // Phase 34 の「白紙から解き直す」は examples/ を変えない
+    #[test]
+    fn restarting_keeps_random_programs() {
+        let root = TempDir::new("random-restart");
+        restart_packages(&root.0);
+        let dir = root.0.join("abc990").join("abc990_a");
+        std::fs::create_dir_all(dir.join("examples")).unwrap();
+        std::fs::write(dir.join("examples").join("gen.rs"), "// gen\n").unwrap();
+        std::fs::write(dir.join("examples").join("naive.rs"), "// naive\n").unwrap();
+        restart_package(
+            &root.0,
+            &dir,
+            Language::Rust,
+            "20261213-101500",
+            None,
+            &restart_template(Language::Rust),
+        )
+        .unwrap();
+        assert_eq!(read(&dir.join("examples").join("gen.rs")), "// gen\n");
+        assert_eq!(read(&dir.join("examples").join("naive.rs")), "// naive\n");
+        assert_eq!(std::fs::read_dir(dir.join("examples")).unwrap().count(), 2);
     }
 }

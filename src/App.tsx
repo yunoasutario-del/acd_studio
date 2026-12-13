@@ -99,6 +99,7 @@ import { markOf, nextMark, retryOf } from "./past/pastTab";
 import { localDate } from "./past/retryRows";
 import { askRestartPackage, restartPackage } from "./ipc/scaffold";
 import { localStamp, mainPath, restartBlocked, restartNotice } from "./panels/restart";
+import { randomBlocked } from "./panels/randomPrograms";
 import ProblemSelector from "./panels/ProblemSelector";
 import {
   addTestCase,
@@ -586,6 +587,8 @@ function App() {
 
   // 問題文の欄の「白紙から解き直す」（Phase 34。D-258）。押せない理由（押せるなら null）
   const restartReason = restartBlocked(target, folderProblem, currentProblem);
+  // 問題文の欄の「生成器と愚直解を作る」（Phase 35。D-259）。押せない理由（白紙から解き直すと同じ条件）
+  const randomReason = randomBlocked(target, folderProblem, currentProblem);
   // 確認 → main のタブの保存 → 写す・書き直す → 開いているタブとファイル一覧の読み直し（17 章の足す条件 d）。
   // 知らせる文を返す（やめたときは null）。保存できなければ、写す前に止める（何も変えない）
   async function handleRestart(): Promise<string | null> {
@@ -2181,6 +2184,7 @@ function App() {
             onRetry={(problem) => void handleRetry(problem)}
             restartBlocked={restartReason}
             onRestart={handleRestart}
+            randomBlocked={randomReason}
           />
           </PaneBoundary>
         </section>

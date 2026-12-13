@@ -337,15 +337,17 @@ pub struct ProblemSettings {
     pub language: Language,
 }
 
-// 見出しの行に出せるボタンの名前（input! を作る・サンプルを保存・再取得・公式ページ・解説・この問題を作る・白紙から解き直す）。
-// 解説（editorial）は Phase 25 作業 2（D-244）、白紙から解き直す（restart）は Phase 34（D-258）。画面の src/ipc/state.ts の PROBLEM_BUTTONS と同じ並び（tests/problemButtons.test.ts）
-pub const PROBLEM_BUTTONS: [&str; 7] = [
+// 見出しの行に出せるボタンの名前（input! を作る・サンプルを保存・再取得・公式ページ・解説・この問題を作る・生成器と愚直解を作る・白紙から解き直す）。
+// 解説（editorial）は Phase 25 作業 2（D-244）、生成器と愚直解を作る（makeRandom）は Phase 35（D-259）、白紙から解き直す（restart）は Phase 34（D-258）。
+// 画面の src/ipc/state.ts の PROBLEM_BUTTONS と同じ並び（tests/problemButtons.test.ts）
+pub const PROBLEM_BUTTONS: [&str; 8] = [
     "makeInput",
     "saveSamples",
     "refresh",
     "openPage",
     "editorial",
     "createProblem",
+    "makeRandom",
     "restart",
 ];
 
@@ -2363,6 +2365,28 @@ mod tests {
             r"C:\x\basedpyright-langserver.exe"
         );
         assert_eq!(value["python"]["interpreter"], "pypy");
+    }
+
+    // Phase 35（D-259）：「生成器と愚直解を作る」（makeRandom）は「この問題を作る」の次・「白紙から解き直す」の前
+    // （元の版の usage.md の problem.buttons の表の並び）。既定では見出しに並べない（「…」の一覧に入る）
+    #[test]
+    fn reads_the_random_programs_button() {
+        let at = |name: &str| PROBLEM_BUTTONS.iter().position(|b| *b == name);
+        assert_eq!(
+            at("makeRandom"),
+            at("createProblem").map(|index| index + 1),
+            "{PROBLEM_BUTTONS:?}"
+        );
+        assert_eq!(
+            at("restart"),
+            at("makeRandom").map(|index| index + 1),
+            "{PROBLEM_BUTTONS:?}"
+        );
+        assert!(
+            !ProblemSettings::default()
+                .buttons
+                .contains(&"makeRandom".to_string())
+        );
     }
 
     #[test]
