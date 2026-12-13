@@ -18,7 +18,7 @@ import {
 import { describeSaved } from "./savedNotice";
 import { problemDifficulties, type Difficulty } from "../ipc/atcoderProblems";
 import { difficultyLabel, EXPERIMENTAL_TIP, PROBLEMS_TIP } from "../past/difficulty";
-import { markOf } from "../past/pastTab";
+import { markOf, retryOf } from "../past/pastTab";
 import type { Marks, Solved } from "../ipc/problemMarks";
 import { ratingColor } from "../sidebar/standingsView";
 import { FAILED_NOTE, planFills, SLOT_CLASS, type ImageView } from "./problemImages";
@@ -235,6 +235,12 @@ type Props = {
   marks: MarkState;
   // 「自力」「解説」を押した（problem は問題 ID）
   onMark: (problem: string, pressed: Solved) => void;
+  // 「解き直す」を押した（Phase 34。D-258。problem は問題 ID。付け外しは App.tsx が決める）
+  onRetry: (problem: string) => void;
+  // 「白紙から解き直す」を押せない理由。押せるなら null（Phase 34。D-258。AC34-11）
+  restartBlocked: string | null;
+  // 「白紙から解き直す」を押した。確認・保存・書き直し・読み直しは App.tsx が行い、知らせる文を返す（やめたときは null）
+  onRestart: () => Promise<string | null>;
 };
 
 // 自力・解説の記録の、画面での状態（App.tsx が持つ）。marks は読めていなければ null。busy は保存している間。
@@ -261,6 +267,9 @@ function ProblemPane({
   settings,
   marks,
   onMark,
+  onRetry,
+  restartBlocked,
+  onRestart,
 }: Props) {
   const [state, setState] = useState<State>({ kind: "none" });
   // 「サンプルを保存」の結果の知らせ
@@ -276,6 +285,8 @@ function ProblemPane({
   const [difficulty, setDifficulty] = useState<{ request: string; value: Difficulty | null } | null>(null);
   // 「この問題を作る」を押してから終わるまで
   const [creating, setCreating] = useState(false);
+  // 「白紙から解き直す」を押してから終わるまで（Phase 34）
+  const [restarting, setRestarting] = useState(false);
   // 「input! を作る」の結果と、置き換え・コピーの知らせ（Phase 15 作業 2。D-195）
   const [made, setMade] = useState<{ generated: GeneratedInput; message: string | null } | null>(null);
   const [making, setMaking] = useState(false);
@@ -396,6 +407,28 @@ function ProblemPane({
     }
   }
 
+  // 「白紙から解き直す」（Phase 34。D-258）：押せないときは理由を知らせる（AC34-11）
+  async function restart() {
+    if (restarting) {
+      return;
+    }
+    if (restartBlocked !== null) {
+      setNotice(restartBlocked);
+      return;
+    }
+    setRestarting(true);
+    try {
+      const message = await onRestart();
+      if (message !== null) {
+        setNotice(message);
+      }
+    } catch (e) {
+      setNotice(`白紙から解き直せません：${String(e)}`);
+    } finally {
+      setRestarting(false);
+    }
+  }
+
   // 「input! を作る」（D-194・D-195）：保存してある問題から作り、結果の枠に出す
   async function make(problemId: ProblemId) {
     if (making) {
@@ -477,6 +510,9 @@ function ProblemPane({
     if (name === "createProblem") {
       return creating ? "作っています…" : "この問題を作る";
     }
+    if (name === "restart" && restarting) {
+      return "書き直しています…";
+    }
     return PROBLEM_BUTTONS.find((b) => b.name === name)?.label ?? name;
   }
 
@@ -500,6 +536,9 @@ function ProblemPane({
       case "createProblem":
         void create(problemId);
         break;
+      case "restart":
+        void restart();
+        break;
     }
   }
 
@@ -508,20 +547,23 @@ function ProblemPane({
 
   // 見出しの行のボタン
   function headButton(name: string, problemId: ProblemId) {
-    const busy = (name === "makeInput" && making) || (name === "createProblem" && creating);
+    const busy =
+      (name === "makeInput" && making) || (name === "createProblem" && creating) || (name === "restart" && restarting);
     const button = (
       <button
         key={name}
         type="button"
         className="problem-link"
-        aria-disabled={busy || (name === "saveSamples" && !target)}
+        aria-disabled={busy || (name === "saveSamples" && !target) || (name === "restart" && restartBlocked !== null)}
         onClick={() => runButton(name, problemId)}
       >
         {buttonLabel(name)}
       </button>
     );
-    return name === "saveSamples" ? (
-      <span key={name} className="run-button-wrap" data-tip={saveBlocked}>
+    // 押せない理由は、ボタンに重ねたときに出す（「白紙から解き直す」は押しても知らせる。AC34-11）
+    const tip = name === "saveSamples" ? saveBlocked : name === "restart" ? (restartBlocked ?? undefined) : null;
+    return tip !== null ? (
+      <span key={name} className="run-button-wrap" data-tip={tip}>
         {button}
       </span>
     ) : (
@@ -532,13 +574,16 @@ function ProblemPane({
   // 「…」の一覧のボタン
   function menuButton(name: string, problemId: ProblemId) {
     const blocked = name === "saveSamples" ? saveBlocked : undefined;
+    // 「白紙から解き直す」は、押せないときも押せる形のままにし、押すと理由を知らせる（AC34-11。title だけでは気づきにくい）
+    const restartTip = name === "restart" ? (restartBlocked ?? undefined) : undefined;
     return (
       <button
         key={name}
         type="button"
         role="menuitem"
         disabled={blocked !== undefined}
-        title={blocked}
+        aria-disabled={restartTip !== undefined || undefined}
+        title={blocked ?? restartTip}
         onClick={() => runButton(name, problemId)}
       >
         {buttonLabel(name)}
@@ -629,7 +674,7 @@ function ProblemPane({
             </div>
             {/* 自力・解説の記録（Phase 33。元の版の D-257）。制限の行の下に右寄せ。どの問題にも付けられる。
                 押すとその記録、押されているものをもう一度押すと記録なし。記録を読めていないとき・保存している間は押せない */}
-            <div className="problem-marks" role="group" aria-label="自力・解説の記録">
+            <div className="problem-marks" role="group" aria-label="自力・解説の記録と解き直しの印">
               {marks.error && (
                 <span className="problem-marks-error" role="alert">
                   {marks.error}
@@ -651,6 +696,26 @@ function ProblemPane({
                   </button>
                 );
               })}
+              {/* 解き直しの印（Phase 34。元の版の D-258）。「自力」「解説」とは連動させない。どの問題にも付けられる */}
+              {(() => {
+                const retry = marks.marks !== null ? retryOf(marks.marks, state.problem.task) : undefined;
+                return (
+                  <button
+                    type="button"
+                    className={`problem-mark ${retry ? "pressed" : ""}`}
+                    aria-pressed={retry !== undefined}
+                    disabled={marks.marks === null || marks.busy}
+                    title={
+                      retry
+                        ? `解き直す問題として印を付けています（${retry} から）。もう一度押すと外します`
+                        : "解き直す問題として印を付けます（付けた日も覚えます）"
+                    }
+                    onClick={() => onRetry(state.problem.task)}
+                  >
+                    解き直す
+                  </button>
+                );
+              })()}
             </div>
           </div>
           {notice && <div className="problem-notice">{notice}</div>}

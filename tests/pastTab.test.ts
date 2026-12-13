@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cellClass, cellText, cellTitle, countText, editorialCount, markOf, nextMark, sourceText } from "../src/past/pastTab.ts";
+import { cellClass, cellText, cellTitle, countText, editorialCount, markOf, nextMark, retryOf, sourceText } from "../src/past/pastTab.ts";
 import type { Marks } from "../src/ipc/problemMarks.ts";
 import type { PastView } from "../src/ipc/atcoderProblems.ts";
 
@@ -77,7 +77,13 @@ function pastView(category: string, rows: PastView["rows"], acCount: number, pro
 
 // AC33-05・06：表の上の数の k は、今の表の解説 AC のますの数。2 つのコンテストにある問題（同じ問題 ID）は、両方の表で数える
 test("表の上の数：解説 AC のますの数を添える", () => {
-  const marks: Marks = { abc998_a: "editorial", abc998_b: "editorial", abc998_c: "self", arc997_a: "editorial", abc996_a: "editorial" };
+  const marks: Marks = {
+    abc998_a: { solved: "editorial" },
+    abc998_b: { solved: "editorial" },
+    abc998_c: { solved: "self" },
+    arc997_a: { solved: "editorial" },
+    abc996_a: { solved: "editorial" },
+  };
   const abc = pastView(
     "abc",
     [
@@ -99,13 +105,13 @@ test("表の上の数：解説 AC のますの数を添える", () => {
   assert.equal(countText(abc, marks), "AC 3 / 5 問（解説 2）");
   // 解説 AC がなければ、今までどおり
   assert.equal(countText(abc, {}), "AC 3 / 5 問");
-  assert.equal(countText(abc, { abc998_a: "self" }), "AC 3 / 5 問");
+  assert.equal(countText(abc, { abc998_a: { solved: "self" } }), "AC 3 / 5 問");
   // ID がなければ、問題数だけ
   assert.equal(countText({ ...abc, userSource: "none" }, marks), "5 問");
   // 同じ問題 ID が ARC の表にもあれば、そちらでも数える
   const arc = pastView("arc", [{ contest: "arc997", cells: [{ problem: "arc997_a", difficulty: null, status: "ac" }, null, null] }], 1, 1);
   assert.equal(countText(arc, marks), "AC 1 / 1 問（解説 1）");
-  assert.equal(cellClass(arc.rows[0].cells[0]!, marks["arc997_a"]), cellClass(abc.rows[1].cells[2]!, marks["arc997_a"]));
+  assert.equal(cellClass(arc.rows[0].cells[0]!, markOf(marks, "arc997_a")), cellClass(abc.rows[1].cells[2]!, markOf(marks, "arc997_a")));
 });
 
 // AC33-01・03：押したときの次の記録。押されているものをもう一度押すと記録なし
@@ -120,9 +126,35 @@ test("「自力」「解説」を押したときの次の記録", () => {
 
 // 記録を引くときは、自分の項目だけを見る（constructor などに当たらない）
 test("記録の引き方", () => {
-  const marks: Marks = { abc999_a: "self" };
+  const marks: Marks = { abc999_a: { solved: "self" } };
   assert.equal(markOf(marks, "abc999_a"), "self");
   assert.equal(markOf(marks, "abc999_b"), undefined);
   assert.equal(markOf(marks, "constructor"), undefined);
   assert.equal(markOf(marks, "toString"), undefined);
+});
+
+// ---- 解き直しの印（Phase 34。元の版の D-258。docs/windows-features-plan.md 17 章。偽の問題 ID） ----
+
+// AC34-02：印のあるますは右上に印（past-retry）、説明の最後に「解き直す（付けた日 から）」。色と AC 状況の行は今のまま
+test("ますの印と説明：解き直す（付けた日 から）", () => {
+  assert.equal(cellClass(acCell, "editorial", "2026-11-12"), "past-editorial past-retry");
+  assert.equal(cellClass(acCell, undefined, "2026-11-12"), "past-ac past-retry");
+  assert.equal(cellClass(noneCell, undefined, "2026-11-12"), "past-retry");
+  assert.equal(cellClass(triedCell, "self", undefined), "past-tried");
+  assert.equal(cellTitle(acCell, true, "editorial", "2026-11-12"), "abc999_d\ndiff 581\n解説 AC\n解き直す（2026-11-12 から）");
+  assert.equal(cellTitle(triedCell, true, "self", "2026-11-12"), "abc999_e\ndiff なし\n提出あり（AC なし）\n記録：自力\n解き直す（2026-11-12 から）");
+  assert.equal(cellTitle(noneCell, false, undefined, "2026-11-12"), "abc999_f\ndiff なし\n解き直す（2026-11-12 から）");
+  assert.equal(cellTitle(noneCell, false, undefined, undefined), "abc999_f\ndiff なし");
+});
+
+// 印の引き方：自分の項目だけを見る。記録だけ・印だけの入れ物も引ける
+test("解き直しの印の引き方", () => {
+  const marks: Marks = { abc999_a: { solved: "self" }, abc999_b: { retry: "2026-11-12" }, abc999_c: { solved: "editorial", retry: "2026-11-13" } };
+  assert.equal(retryOf(marks, "abc999_a"), undefined);
+  assert.equal(retryOf(marks, "abc999_b"), "2026-11-12");
+  assert.equal(retryOf(marks, "abc999_c"), "2026-11-13");
+  assert.equal(markOf(marks, "abc999_b"), undefined);
+  assert.equal(markOf(marks, "abc999_c"), "editorial");
+  assert.equal(retryOf(marks, "constructor"), undefined);
+  assert.equal(retryOf(marks, "__proto__"), undefined);
 });

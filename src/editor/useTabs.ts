@@ -381,6 +381,7 @@ export function useTabs(onError: (message: string) => void) {
     openReadOnly,
     reload,
     update,
+    save,
     saveActive,
     saveAll,
     saveAllReporting,

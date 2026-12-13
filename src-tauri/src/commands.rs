@@ -1294,6 +1294,32 @@ pub async fn set_problem_mark(
     marks
 }
 
+// problem の解き直しの印を、on の日（"YYYY-MM-DD"。画面が手元の日付を渡す）にする（null なら外す）。
+// 変えたあとの全部を返す。日の形が違う・読めない・書けないときはエラーを返し、ファイルは今のまま（Phase 34。17 章）
+#[tauri::command]
+pub async fn set_problem_retry(
+    problem: String,
+    on: Option<String>,
+    app: AppHandle,
+) -> Result<problem_marks::Marks, String> {
+    ensure_primary(&app)?;
+    let marks = problem_marks::set_retry(&app_dir(&app)?, &problem, on.as_deref());
+    notify_problem_marks_broken(&app);
+    marks
+}
+
+// 解き直しの一覧に出す、問題ごとの場所・diff・AC 状況（Phase 34。17 章）。保存してあるデータだけで作り、読みに行かない
+#[tauri::command]
+pub async fn retry_problems(
+    problems: Vec<String>,
+    app: AppHandle,
+) -> Result<atcoder_problems::RetryView, String> {
+    let dir = app_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || atcoder_problems::retry_view(&dir, &problems))
+        .await
+        .map_err(|_| "解き直しの一覧を作れません".to_string())
+}
+
 // problem-marks.json を読めず退避していたら、1 回だけ知らせる（problem_marks・set_problem_mark のどちらで起きても。足す条件 d）。
 // async のコマンドはメインスレッドの外で動くので、画面を待ってもメインスレッドは止まらない
 fn notify_problem_marks_broken(app: &AppHandle) {
@@ -1803,8 +1829,12 @@ pub async fn create_problem_package(
 // 言語は settings.json の problem.language（D-208。コンテストごとには選ばない。ユーザーの指摘、2026-10-28）。
 // C++ は compile_flags.txt の中身（AC Library があればその場所）も入れる
 fn template_for(dir: &Path) -> Result<scaffold::Template, String> {
+    template_for_language(dir, storage::problem_settings(dir).language)
+}
+
+// language の言語のテンプレート（入れる設定は settings.json のまま）。「白紙から解き直す」はパッケージの言語で使う（F20 の 7）
+fn template_for_language(dir: &Path, language: Language) -> Result<scaffold::Template, String> {
     let settings = storage::problem_settings(dir);
-    let language = settings.language;
     let mut template = scaffold::load_template(dir, language)?;
     // 入力のコードを入れておく設定（D-198。C++ は Phase 17 作業 8。D-213）
     template.fill = settings.fill_input.then_some(scaffold::FillInput {
@@ -1817,6 +1847,91 @@ fn template_for(dir: &Path) -> Result<scaffold::Template, String> {
         );
     }
     Ok(template)
+}
+
+// 「白紙から解き直す」の確認のボタン（Phase 34。F20 の 4）。tauri-plugin-dialog 2.8.3 では既定のボタンを選べず、
+// いつも 1 つ目が既定（Enter）で、Esc・× は最後のボタンを押したことになる（小さな作業 1 の件 1 と同じ）。
+// そのため 1 つ目（既定）を「やめる」、最後（Esc・×）を「キャンセル」にし、「解き直す」は 2 つ目に置く
+const KEEP_RESTART: &str = "やめる";
+const DO_RESTART: &str = "解き直す";
+const CANCEL_RESTART: &str = "キャンセル";
+
+fn restart_buttons() -> MessageDialogButtons {
+    MessageDialogButtons::YesNoCancelCustom(
+        KEEP_RESTART.to_string(),
+        DO_RESTART.to_string(),
+        CANCEL_RESTART.to_string(),
+    )
+}
+
+// 確認の結果が「解き直す」か。「解き直す」の文字とぴったり同じときだけ。「やめる」「キャンセル」・文字のない結果・閉じたときは進まない
+fn restart_confirmed(result: &MessageDialogResult) -> bool {
+    matches!(result, MessageDialogResult::Custom(label) if label == DO_RESTART)
+}
+
+// 「白紙から解き直す」の確認（Phase 34。D-258）。パッケージを確かめてから（決まった形でなければ、聞かずに断る）、
+// OS のダイアログで聞く。「解き直す」を押したときだけ true
+#[tauri::command]
+pub async fn ask_restart_package(
+    target: Target,
+    app: AppHandle,
+    workspace: State<'_, Workspace>,
+) -> Result<bool, String> {
+    let root = workspace.root()?;
+    let dir = resolve(&root, &target.package).map_err(|error| error.to_string())?;
+    let (_, main) = scaffold::restart_target(&root, &dir, target.language)?;
+    let name = main
+        .strip_prefix(&root)
+        .map(|path| {
+            path.components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/")
+        })
+        .unwrap_or_default();
+    let result = app
+        .dialog()
+        .message(format!(
+            "{name} の今の中身を、同じフォルダの {}/ に写してから、テンプレートで書き直します。\n\ntest/ や Cargo.toml などのほかのファイルと、解き直しの印は変えません。",
+            scaffold::OLD_DIR
+        ))
+        .title("白紙から解き直す")
+        .kind(MessageDialogKind::Warning)
+        .buttons(restart_buttons())
+        .blocking_show_with_result();
+    Ok(restart_confirmed(&result))
+}
+
+// 白紙から解き直す（Phase 34。D-258）。main を old/ に写し、パッケージの言語のテンプレート（入れる設定なら、保存してある
+// 問題文から入力のコードも）で書き直す。stamp は手元の日時（"YYYYMMDD-HHMMSS"。画面が渡し、Rust が形を確かめる）。
+// 問題は、画面から渡さず、パッケージのフォルダから決める。ファイルを書くだけで、コードは動かさない
+#[tauri::command]
+pub async fn restart_package(
+    target: Target,
+    stamp: String,
+    app: AppHandle,
+    workspace: State<'_, Workspace>,
+) -> Result<scaffold::Restarted, String> {
+    let root = workspace.root()?;
+    let dir = resolve(&root, &target.package).map_err(|error| error.to_string())?;
+    let app_dir = app_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let control = app.state::<ScaffoldControl>();
+        let _running = control.begin()?;
+        let template = template_for_language(&app_dir, target.language)?;
+        let problem = problem::package_problem(&app_dir, &target.package)
+            .and_then(|id| problem::load_saved(&app_dir, &id).ok());
+        scaffold::restart_package(
+            &root,
+            &dir,
+            target.language,
+            &stamp,
+            problem.as_ref(),
+            &template,
+        )
+    })
+    .await
+    .map_err(|_| "白紙から解き直せません".to_string())?
 }
 
 // コンテストの問題をすべて、作業領域の直下の `<コンテスト>/` に作る（Phase 7a。D-151）。
@@ -2480,6 +2595,34 @@ mod tests {
             MessageDialogResult::Cancel,
         ] {
             assert!(!skip_confirmed(&result), "{result:?}");
+        }
+    }
+
+    // 「白紙から解き直す」の確認（Phase 34。AC34-09・F20 の 4）。既定（1 つ目。Enter）は「やめる」、Esc・× は 3 つ目の「キャンセル」。
+    // 進むのは「解き直す」とぴったり同じときだけ
+    #[test]
+    fn restarts_only_with_the_restart_button() {
+        let buttons = restart_buttons();
+        assert_eq!(labels(&buttons), ["やめる", "解き直す", "キャンセル"]);
+        let pressed = |label: &str| MessageDialogResult::Custom(label.to_string());
+        // Enter（既定の 1 つ目）・Esc・× では進まない
+        assert!(!restart_confirmed(&pressed(&labels(&buttons)[0])));
+        assert!(!restart_confirmed(&closed_result(&buttons)));
+        assert_eq!(closed_result(&buttons), pressed("キャンセル"));
+        // 「解き直す」のときだけ進む
+        assert!(restart_confirmed(&pressed("解き直す")));
+        assert!(!restart_confirmed(&pressed("やめる")));
+        assert!(!restart_confirmed(&pressed("キャンセル")));
+        assert!(!restart_confirmed(&pressed("解き直す ")));
+        assert!(!restart_confirmed(&pressed("")));
+        // 文字のない結果（OS の既定の文字のボタン・閉じたとき）でも進まない
+        for result in [
+            MessageDialogResult::Ok,
+            MessageDialogResult::Yes,
+            MessageDialogResult::No,
+            MessageDialogResult::Cancel,
+        ] {
+            assert!(!restart_confirmed(&result), "{result:?}");
         }
     }
 

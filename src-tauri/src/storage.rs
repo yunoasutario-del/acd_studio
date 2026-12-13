@@ -337,15 +337,16 @@ pub struct ProblemSettings {
     pub language: Language,
 }
 
-// 見出しの行に出せるボタンの名前（input! を作る・サンプルを保存・再取得・公式ページ・解説・この問題を作る）。
-// 解説（editorial）は Phase 25 作業 2（D-244）。画面の src/ipc/state.ts の PROBLEM_BUTTONS と同じ並び（tests/problemButtons.test.ts）
-pub const PROBLEM_BUTTONS: [&str; 6] = [
+// 見出しの行に出せるボタンの名前（input! を作る・サンプルを保存・再取得・公式ページ・解説・この問題を作る・白紙から解き直す）。
+// 解説（editorial）は Phase 25 作業 2（D-244）、白紙から解き直す（restart）は Phase 34（D-258）。画面の src/ipc/state.ts の PROBLEM_BUTTONS と同じ並び（tests/problemButtons.test.ts）
+pub const PROBLEM_BUTTONS: [&str; 7] = [
     "makeInput",
     "saveSamples",
     "refresh",
     "openPage",
     "editorial",
     "createProblem",
+    "restart",
 ];
 
 impl Default for ProblemSettings {

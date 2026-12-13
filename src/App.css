@@ -3015,6 +3015,46 @@ body.hide-breadcrumbs .breadcrumbs {
   background: rgba(150, 100, 220, 0.35);
 }
 
+/* 解き直しの印を付けた問題は、ますの右上に水色の小さな三角（Phase 34。元の版の D-258・usage.md の表）。背景の色はそのまま */
+.past-retry {
+  position: relative;
+}
+
+.past-retry::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  border-style: solid;
+  border-width: 0 8px 8px 0;
+  border-color: transparent rgb(90, 200, 250) transparent transparent;
+  pointer-events: none;
+}
+
+/* 「解き直し」の一覧（Phase 34） */
+.retry-table td {
+  padding: 2px 8px;
+}
+
+.retry-table .retry-problem {
+  text-align: left;
+}
+
+.retry-link {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--fg-default);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.retry-link:disabled {
+  text-decoration: none;
+  cursor: default;
+}
+
 /* 設定1の右上のリンク（「JSON で開く」「設定2で開く」。Phase 26） */
 .settings-head-links {
   display: flex;

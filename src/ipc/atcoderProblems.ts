@@ -56,3 +56,30 @@ export type PastView = {
 export function pastProblems(category: PastCategory, refresh: boolean): Promise<PastView> {
   return invoke<PastView>("past_problems", { category, refresh });
 }
+
+// ---- 解き直しの一覧（Phase 34。元の版の D-258。src-tauri/src/atcoder_problems.rs の RetryView） ----
+
+// 問題の場所（コンテストと、その中の記号）
+export type RetryPlace = { contest: string; index: string };
+
+export type RetryInfo = {
+  problem: string;
+  // 過去問の表の種類（ABC・ARC・AGC）のコンテストだけ。なければ最初の 1 つ。保存がなければ空
+  places: RetryPlace[];
+  difficulty: Difficulty | null;
+  status: PastStatus | null;
+};
+
+export type RetryView = {
+  // 問題 ID の順
+  problems: RetryInfo[];
+  // contest-problem.json の保存があるか（ないときは場所を出せない。過去問の表を一度開くと読む）
+  hasPlaces: boolean;
+  // AC 状況の保存があるか
+  hasStatus: boolean;
+};
+
+// 解き直しの一覧の情報。保存してある AtCoder Problems のデータと AC 状況だけで作り、読みに行かない（F20 の 6）
+export function retryProblems(problems: string[]): Promise<RetryView> {
+  return invoke<RetryView>("retry_problems", { problems });
+}

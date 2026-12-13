@@ -2,7 +2,7 @@
 // tests/pastTab.test.ts で確かめるために、ここに置く。
 // タブの開く・閉じる・手前かは、Phase 26 で設定のタブと一緒に editor/centerTabs.ts へ移した
 import type { PastCell, PastView } from "../ipc/atcoderProblems";
-import type { Marks, Solved } from "../ipc/problemMarks";
+import type { Mark, Marks, Solved } from "../ipc/problemMarks";
 // node のテスト（tests/pastTab.test.ts）からも読めるように、拡張子を付ける（tsconfig の allowImportingTsExtensions）
 import { difficultyLabel, EXPERIMENTAL_TIP } from "./difficulty.ts";
 import { userSourceLabel } from "./pastUser.ts";
@@ -20,17 +20,26 @@ export function cellText(cell: PastCell): string {
 }
 
 // ますの背景：AC は緑、提出したが AC していないものは黄（AC 状況を出していなければ、色なし）。
-// AC のうち「解説」と記録した問題（解説 AC）だけは紫（Phase 33。D-257）。mark はその問題の自力・解説の記録
-export function cellClass(cell: PastCell, mark?: Solved): string {
-  if (cell.status === "ac") {
-    return mark === "editorial" ? "past-editorial" : "past-ac";
-  }
-  return cell.status === "tried" ? "past-tried" : "";
+// AC のうち「解説」と記録した問題（解説 AC）だけは紫（Phase 33。D-257）。mark はその問題の自力・解説の記録。
+// 解き直しの印（retry。付けた日）があれば、右上の印のクラス past-retry を足す（Phase 34。D-258）
+export function cellClass(cell: PastCell, mark?: Solved, retry?: string): string {
+  const color = cell.status === "ac" ? (mark === "editorial" ? "past-editorial" : "past-ac") : cell.status === "tried" ? "past-tried" : "";
+  return retry ? [color, "past-retry"].filter(Boolean).join(" ") : color;
 }
 
-// problem の記録（なければ undefined）。constructor などのもとからあるものに当たらないように、自分の項目だけを見る
-export function markOf(marks: Marks, problem: string): Solved | undefined {
+// problem の入れ物（なければ undefined）。constructor などのもとからあるものに当たらないように、自分の項目だけを見る
+function entryOf(marks: Marks, problem: string): Mark | undefined {
   return Object.hasOwn(marks, problem) ? marks[problem] : undefined;
+}
+
+// problem の自力・解説の記録（なければ undefined）
+export function markOf(marks: Marks, problem: string): Solved | undefined {
+  return entryOf(marks, problem)?.solved;
+}
+
+// problem の解き直しの印を付けた日（なければ undefined。Phase 34）
+export function retryOf(marks: Marks, problem: string): string | undefined {
+  return entryOf(marks, problem)?.retry;
 }
 
 // 記録の名前（AC していないますの説明の行に使う）
@@ -38,8 +47,8 @@ const MARK_LABEL: Record<Solved, string> = { self: "自力", editorial: "解説"
 
 // ますの説明（マウスを乗せたとき）：問題 ID・diff・AC 状況。showStatus は AC 状況を出しているか（ID があるか）。
 // AC は「自力 AC」「解説 AC」「AC（自力・解説の記録なし）」。AC していないますに記録があれば「記録：自力」などの行を足す
-// （ID がなく AC 状況を出していないときも足す。F19 の 6）
-export function cellTitle(cell: PastCell, showStatus: boolean, mark?: Solved): string {
+// （ID がなく AC 状況を出していないときも足す。F19 の 6）。解き直しの印があれば、最後に「解き直す（付けた日 から）」（Phase 34）
+export function cellTitle(cell: PastCell, showStatus: boolean, mark?: Solved, retry?: string): string {
   const lines = [cell.problem];
   lines.push(cell.difficulty ? `diff ${difficultyLabel(cell.difficulty)}` : "diff なし");
   if (cell.difficulty?.experimental) {
@@ -53,6 +62,9 @@ export function cellTitle(cell: PastCell, showStatus: boolean, mark?: Solved): s
   }
   if (!ac && mark) {
     lines.push(`記録：${MARK_LABEL[mark]}`);
+  }
+  if (retry) {
+    lines.push(`解き直す（${retry} から）`);
   }
   return lines.join("\n");
 }

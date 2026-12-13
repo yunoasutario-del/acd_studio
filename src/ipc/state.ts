@@ -109,6 +109,8 @@ export const PROBLEM_BUTTONS = [
   // 解説の一覧を既定のブラウザで開く（Phase 25 作業 2。D-244）
   { name: "editorial", label: "解説" },
   { name: "createProblem", label: "この問題を作る" },
+  // main を old/ に写して、テンプレートで書き直す（Phase 34。D-258）
+  { name: "restart", label: "白紙から解き直す" },
 ] as const;
 
 export const DEFAULT_PROBLEM_SETTINGS: ProblemSettings = {
