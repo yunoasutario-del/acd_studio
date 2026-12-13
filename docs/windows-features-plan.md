@@ -2914,3 +2914,31 @@ macOS への影響
 
 T4 の全体の cargo test（2026-12-13）
 - 1 回目は、時間を測るテスト run::tests::stops_a_case_at_the_time_limit が落ちた（675 通過・1 失敗・10 無視。かかった時間が 1500 ms を超えた）。時間の余裕は広げずに全体を 1 回だけ動かし直し、通った（676 通過・0 失敗・10 無視）
+
+### 17.1 作ったものと確かめ（T1〜T5）
+- T1（d71ff67）：計画書（Phase 33 の push と merge の記録・対応表・17 章・F20）
+- T2（4a4eb15）：problem_marks.rs の入れ物 Mark（solved と retry）、atcoder_problems.rs の retry_view（保存してあるデータだけ）、コマンド set_problem_retry・retry_problems。全部の cargo test 671 通過・0 失敗・10 無視。外す確かめ 5 通り
+- T3（62c2e07）：問題文の欄の「解き直す」、過去問の「解き直し」の一覧（retryRows.ts・RetryList.tsx）、ますの右上の三角。npm test 142 通過。外す確かめ 7 通り。
+  ヘルパーの名前は、部品の RetryList.tsx と大文字と小文字だけが違う名前にならないように retryRows.ts にした（tsc が同じファイルと見て落ちたため）
+- T4（80abe02）：「白紙から解き直す」（scaffold.rs の initial_main・valid_stamp・restart_target・restart_package、commands.rs の ask_restart_package・restart_package、restart.ts・ProblemPane・App.tsx）。外す確かめ 15 通り（R1 は外し方を合わせてやり直した）
+- T5（918e278）：usage.md（「解き直し」の節など）と、この章の書き足し
+- release の exe：918e278 から作った（c38a09ef…287c、11,012,096 バイト、341 秒）
+
+### 17.2 CP3：画面の確かめ（2026-12-13）
+- 確かめの前と後に、読むだけの命令で見た：アプリのプロセス 0、settings.json の SHA-256 dfad4dec…27d1（3,640 バイト。前と後で同じ）、git status 0 行
+- 利用者が target\release の exe を自分で起動して操作した。作業の Claude は、操作の間は命令を動かしていない
+- 準備：利用者が「問題を作るときの言語」を Python と C++ に切り替え、「この問題を作る」で終わった ABC の問題を 2 つ作った（ABC188 A と ABC178 A。Python と C++ を 1 つずつ）。終わったあと、言語の設定を元の値に戻した（settings.json のハッシュが前と同じだったのは、そのためと思う。推測）
+
+| 手順 | 結果 |
+| --- | --- |
+| A-1〜9（AC34-01〜05） | すべて見込みどおり。2 つのコンテストにある問題（ABC042 C / ARC058 C）の形も見込みどおり。CP3 で付けた印は A-9 で全部外した |
+| B-1〜4（AC34-11） | すべて見込みどおり（違う問題では押せず理由が出る、結び付きを外しても同じ問題なら押せる） |
+| C-1〜7（Python。AC34-06〜10） | すべて見込みどおり（Enter・Esc・×・「やめる」では何も変わらない、old/ に保存していない変更も入る、2 回で 2 つ、サンプルテストは新しい main） |
+| C-8（C++。AC34-07） | 見込みどおり |
+| C-9（AC34-12。「コードをコピー」） | 見込みどおり。「提出」を押したのは Python の問題に 1 回だけで、送られずに期間の外の知らせが出た。確認のダイアログは出なかった。コピーしたものは新しい main |
+| 足す条件 i | old/ の .py を開いても basedpyright の知らせは出なかった。old/ の .cpp を開いても clangd の知らせは出なかった |
+
+### 17.3 残るもの・あとで
+- CP3 で作った 2 つのパッケージ（ABC188 A・ABC178 A）と、その old/ のフォルダと写しは、利用者の作業領域に残っている。消すかは利用者が決める（作業の Claude は消さない）
+- 足す条件 a：Phase 33 の exe（いまのデスクトップの exe）で「自力」「解説」を押すと、解き直しの印は消える。Phase 34 を merge したあとの exe に入れ替えるまでは、印を付けたら Phase 33 の exe では「自力」「解説」を押さない（CP3 の印は外してあるので、いまは消えるものはない）
+- macOS の画面は未確認
