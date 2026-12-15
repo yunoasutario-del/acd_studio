@@ -19,6 +19,8 @@ export type Layout = {
   // 中央の「設定」のタブ（Phase 26）。開いているか・手前か（前の state.json にはないので、Rust 側が false にする）
   settingsTabOpen: boolean;
   settingsTabActive: boolean;
+  // 「過去問」の「JOI」で選んだ小分け（Phase 36。元の版の D-260）。前の state.json にない・形が違うときは、Rust 側が書かない（null・なし）
+  pastJoi?: string | null;
 };
 
 export type LoadedKeyBinding = {

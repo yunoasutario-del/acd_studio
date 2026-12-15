@@ -18,7 +18,11 @@ export function problemDifficulties(problems: string[]): Promise<DifficultiesVie
 
 // ---- 過去問の表（Phase 24 作業 2。src-tauri/src/atcoder_problems.rs の PastView） ----
 
-export type PastCategory = "abc" | "arc" | "agc";
+// 表の種類（Phase 36 で JOI を足した。AWC〔元の版の D-255〕は入れていない。F22 の 1）
+export type PastCategory = "abc" | "arc" | "agc" | "joi";
+
+// JOI の小分け（Phase 36。元の版の D-260。Rust の JoiKind）。yo1 一次予選・yo 予選／二次予選・ho 本選・sc 春合宿・open JOI Open・joig JOIG・other その他
+export type JoiKind = "yo1" | "yo" | "ho" | "sc" | "open" | "joig" | "other";
 
 // AC 状況。ac は AC した、tried は AC していない提出がある
 export type PastStatus = "ac" | "tried";
@@ -27,6 +31,8 @@ export type PastCell = {
   problem: string;
   difficulty: Difficulty | null;
   status: PastStatus | null;
+  // 問題の記号（A・Ex・K1・anagram など。JOI の表のますに出す。Phase 36）
+  index: string;
 };
 
 export type PastRow = {
@@ -49,12 +55,17 @@ export type PastView = {
   errors: string[];
   // 提出を 20 回で読み切れなかった（続きは次の「更新」で読む）
   truncated: boolean;
+  // JOI の表のとき、作った小分け（JOI でなければ null。「その他」の回がないのに「その他」を頼むと一次予選。Phase 36）
+  joiKind: JoiKind | null;
+  // JOI の表のとき、「その他」の回があるか（Phase 36）
+  joiOther: boolean;
 };
 
 // 過去問の表。AtCoder の ID を AtCoder Problems に送るのは、これ（表を開いたとき・「更新」）だけ。
-// refresh なら、データのファイルを 24 時間を待たずに読み直し、提出も 1 分を待たずに読む
-export function pastProblems(category: PastCategory, refresh: boolean): Promise<PastView> {
-  return invoke<PastView>("past_problems", { category, refresh });
+// refresh なら、データのファイルを 24 時間を待たずに読み直し、提出も 1 分を待たずに読む。
+// joi は JOI の表の小分け（JOI のときだけ使う。Phase 36）
+export function pastProblems(category: PastCategory, refresh: boolean, joi: JoiKind | null = null): Promise<PastView> {
+  return invoke<PastView>("past_problems", { category, joi, refresh });
 }
 
 // ---- 解き直しの一覧（Phase 34。元の版の D-258。src-tauri/src/atcoder_problems.rs の RetryView） ----
@@ -64,7 +75,7 @@ export type RetryPlace = { contest: string; index: string };
 
 export type RetryInfo = {
   problem: string;
-  // 過去問の表の種類（ABC・ARC・AGC）のコンテストだけ。なければ最初の 1 つ。保存がなければ空
+  // 過去問の表の種類（ABC・ARC・AGC・JOI）のコンテストだけ。なければ最初の 1 つ。保存がなければ空
   places: RetryPlace[];
   difficulty: Difficulty | null;
   status: PastStatus | null;

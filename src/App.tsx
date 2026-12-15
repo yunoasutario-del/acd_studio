@@ -43,6 +43,7 @@ import SettingsDialog from "./settings/SettingsDialog";
 import SettingsEditor from "./settings/SettingsEditor";
 import { settingsOpenTarget, type SettingsChangeSource, type SettingsDraft } from "./settings/settingsSave";
 import PastProblems from "./past/PastProblems";
+import { restorePastJoi } from "./past/pastJoi";
 import {
   backToFiles,
   CENTER_TABS_CLOSED,
@@ -353,6 +354,9 @@ function App() {
   // 中央のファイルでないタブ：「過去問」（Phase 24。元の版の D-236）と「設定」（Phase 26。D-246。設定2）。
   // ファイルのタブ（useTabs）とは別に、開いているか・どれが手前かだけを持つ（editor/centerTabs.ts）
   const [centerTabs, setCenterTabs] = useState<CenterTabs>(CENTER_TABS_CLOSED);
+  // 「過去問」の「JOI」で選んだ小分け（Phase 36。元の版の D-260。state.json の pastJoi）。
+  // 残した値のまま持ち、知らない値は PastProblems が一次予選として扱う（利用者が選び直すまで変えない。F22 の 2・4）
+  const [pastJoi, setPastJoi] = useState<string | null>(null);
   // 設定2の待っている保存を済ませる（SettingsEditor が入れる。Phase 26 の足す条件 c）
   const settingsFlushRef = useRef<(() => Promise<void>) | null>(null);
   // 言語ごとの、今読めているスニペットと、ファイルを読めなかったときの理由（設定の画面の「スニペット」に出す。D-187・D-213）
@@ -1237,6 +1241,7 @@ function App() {
           setSidebar({ width: l.sidebarWidth, visible: l.sidebarVisible });
           setSidebarView(sidebarViewOf(l.sidebarView));
           setCenterTabs(restoreCenterTabs(l));
+          setPastJoi(restorePastJoi(l));
           setRightColumn({ width: l.rightWidth, visible: l.rightVisible });
           setBottomPanel({ ratio: l.bottomRatio, visible: l.bottomVisible });
           setBottomRightPanel({ ratio: l.bottomRightRatio, visible: l.bottomRightVisible });
@@ -1698,6 +1703,8 @@ function App() {
         sidebarView,
         // 過去問・設定のタブ（Phase 24・26）
         ...toLayout(centerTabs),
+        // 「JOI」の小分け（Phase 36）。選んだことがなければ書かない
+        ...(pastJoi === null ? {} : { pastJoi }),
       },
       // 読み取り専用のタブ（作業領域の外のソース）は、再起動では戻さない
       tabs.tabs.filter((tab) => !tab.readOnly).map((tab) => tab.path),
@@ -1719,7 +1726,7 @@ function App() {
     }, 500);
     return () => clearTimeout(timer);
     // persistState は上の値だけを使う
-  }, [restored, sidebar, sidebarView, centerTabs, rightColumn, bottomPanel, bottomRightPanel, tabPaths, tabs.activePath, workspaceName]);
+  }, [restored, sidebar, sidebarView, centerTabs, pastJoi, rightColumn, bottomPanel, bottomRightPanel, tabPaths, tabs.activePath, workspaceName]);
 
   // 過去問・設定のタブ（Phase 24・26）：ファイルのタブが替わった（ファイルを開いた・閉じた）・エラーの場所へ移るときは、
   // ファイルのタブを手前にする。起動したときに戻したタブ（restored と同じ描画で替わる）では替えない
@@ -2064,6 +2071,8 @@ function App() {
             <div className="past-pane" hidden={centerTabs.active !== "past"}>
               <PaneBoundary name="過去問">
                 <PastProblems
+                  pastJoi={pastJoi}
+                  onPastJoi={setPastJoi}
                   onSelectProblem={showProblem}
                   marks={markState.marks ?? {}}
                   marksBusy={markState.marks === null || markState.busy}

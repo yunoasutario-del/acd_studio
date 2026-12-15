@@ -1249,12 +1249,14 @@ pub async fn problem_difficulties(
     .map_err(|_| "難易度を読み込めません".to_string())?
 }
 
-// 過去問の表（Phase 24 作業 2。D-241・D-242）。category は abc・arc・agc。
+// 過去問の表（Phase 24 作業 2。D-241・D-242）。category は abc・arc・agc・joi。
+// joi は JOI の表の小分けの名前（yo1 など。なければ・知らなければ一次予選。Phase 36。元の版の D-260）。
 // AC 状況に使う ID は、設定の ID か、空ならログインしているアカウントの ID（分からなければ /home を 1 回読む）。
 // ID を kenkoooo.com に送るのは、このコマンド（表を開いたとき・「更新」）だけ。返すものに ID は入れない
 #[tauri::command]
 pub async fn past_problems(
     category: String,
+    joi: Option<String>,
     refresh: bool,
     app: AppHandle,
 ) -> Result<atcoder_problems::PastView, String> {
@@ -1264,7 +1266,13 @@ pub async fn past_problems(
         let choice = atcoder_problems::choose_user(&settings_user, || {
             session::login_user(&app.state::<SessionState>(), &session::Client::app())
         });
-        Ok(atcoder_problems::past(&dir, &category, choice, refresh))
+        Ok(atcoder_problems::past(
+            &dir,
+            &category,
+            joi.as_deref(),
+            choice,
+            refresh,
+        ))
     })
     .await
     .map_err(|_| "過去問の表を読み込めません".to_string())?
