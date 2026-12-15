@@ -3,6 +3,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import type { ProblemId } from "./problem";
 import type { Target } from "./workspace";
 import type { Restarted } from "../panels/restart";
+import { describeRandom, type RandomPrograms } from "../panels/randomPrograms";
 
 // 1 問のパッケージを作った結果。パスは作業領域のルートからの相対パス
 export type PackageResult = {
@@ -21,6 +22,8 @@ export type PackageResult = {
   input: string | null;
   // 作ったあとに開くファイル（例：abc480/abc480_a/src/main.rs、C++ なら abc480/abc480_a/main.cpp、Python なら main.py）
   main: string;
+  // 生成器と愚直解（examples/gen.*・naive.*。Phase 35。D-259）。古い形の結果では、ないことがある（18 章の足す条件 a）
+  random?: RandomPrograms;
 };
 
 export type ProblemCreated = {
@@ -63,6 +66,11 @@ export function restartPackage(target: Target, stamp: string): Promise<Restarted
   return invoke<Restarted>("restart_package", { target, stamp });
 }
 
+// 前に作ったパッケージに、生成器と愚直解を置く（Phase 35。D-259）。すでにあるファイルは変えない
+export function createRandomPrograms(target: Target): Promise<RandomPrograms> {
+  return invoke<RandomPrograms>("create_random_programs", { target });
+}
+
 // コンテストの問題をすべて作る。終わるまで（止めたら、そこまでで）返らない。経過は onEvent で受け取る
 // 言語は settings.json の problem.language（D-208）
 export function createContestPackages(
@@ -102,6 +110,10 @@ export function describePackage(result: PackageResult): string {
   }
   if (result.input !== null) {
     parts.push(result.input);
+  }
+  const random = describeRandom(result.random);
+  if (random !== null) {
+    parts.push(random);
   }
   return parts.join("。");
 }

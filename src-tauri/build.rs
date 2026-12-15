@@ -78,6 +78,7 @@ fn main() {
             "create_problem_package",
             "ask_restart_package",
             "restart_package",
+            "create_random_programs",
             "create_contest_packages",
             "stop_scaffold",
             "problem_choice",

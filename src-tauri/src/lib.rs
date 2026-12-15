@@ -4,6 +4,7 @@ mod compare;
 mod cpp;
 mod cpp_bundle;
 mod debug;
+mod gen_template;
 mod history;
 mod images;
 mod input_cpp;
@@ -238,6 +239,7 @@ pub fn run() {
             commands::create_problem_package,
             commands::ask_restart_package,
             commands::restart_package,
+            commands::create_random_programs,
             commands::create_contest_packages,
             commands::stop_scaffold,
             commands::problem_choice,

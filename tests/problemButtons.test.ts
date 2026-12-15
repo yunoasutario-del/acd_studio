@@ -44,3 +44,12 @@ test("「解説」（editorial）は「公式ページ」（openPage）の次", 
   assert.equal(at("editorial"), at("openPage") + 1);
   assert.equal(buttons[at("editorial")].label, "解説");
 });
+
+test("「生成器と愚直解を作る」（makeRandom）は「この問題を作る」の次、「白紙から解き直す」の前（Phase 35。D-259）", () => {
+  const buttons = tsButtons();
+  const at = (name: string) => buttons.findIndex((button) => button.name === name);
+  assert.notEqual(at("makeRandom"), -1);
+  assert.equal(at("makeRandom"), at("createProblem") + 1);
+  assert.equal(at("restart"), at("makeRandom") + 1);
+  assert.equal(buttons[at("makeRandom")].label, "生成器と愚直解を作る");
+});

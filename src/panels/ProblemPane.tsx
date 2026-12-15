@@ -22,7 +22,8 @@ import { markOf, retryOf } from "../past/pastTab";
 import type { Marks, Solved } from "../ipc/problemMarks";
 import { ratingColor } from "../sidebar/standingsView";
 import { FAILED_NOTE, planFills, SLOT_CLASS, type ImageView } from "./problemImages";
-import { createProblemPackage, describePackage, mainFile } from "../ipc/scaffold";
+import { createProblemPackage, createRandomPrograms, describePackage, mainFile } from "../ipc/scaffold";
+import { randomNotice } from "./randomPrograms";
 import type { Target } from "../ipc/workspace";
 import { PROBLEM_BUTTONS, type ProblemSettings } from "../ipc/state";
 import { UNTRUSTED } from "./runState";
@@ -241,6 +242,8 @@ type Props = {
   restartBlocked: string | null;
   // 「白紙から解き直す」を押した。確認・保存・書き直し・読み直しは App.tsx が行い、知らせる文を返す（やめたときは null）
   onRestart: () => Promise<string | null>;
+  // 「生成器と愚直解を作る」を押せない理由。押せるなら null（Phase 35。D-259。白紙から解き直すと同じ条件）
+  randomBlocked: string | null;
 };
 
 // 自力・解説の記録の、画面での状態（App.tsx が持つ）。marks は読めていなければ null。busy は保存している間。
@@ -270,6 +273,7 @@ function ProblemPane({
   onRetry,
   restartBlocked,
   onRestart,
+  randomBlocked,
 }: Props) {
   const [state, setState] = useState<State>({ kind: "none" });
   // 「サンプルを保存」の結果の知らせ
@@ -287,6 +291,8 @@ function ProblemPane({
   const [creating, setCreating] = useState(false);
   // 「白紙から解き直す」を押してから終わるまで（Phase 34）
   const [restarting, setRestarting] = useState(false);
+  // 「生成器と愚直解を作る」を押してから終わるまで（Phase 35）
+  const [makingRandom, setMakingRandom] = useState(false);
   // 「input! を作る」の結果と、置き換え・コピーの知らせ（Phase 15 作業 2。D-195）
   const [made, setMade] = useState<{ generated: GeneratedInput; message: string | null } | null>(null);
   const [making, setMaking] = useState(false);
@@ -429,6 +435,30 @@ function ProblemPane({
     }
   }
 
+  // 「生成器と愚直解を作る」（Phase 35。D-259）：開いているパッケージの examples/ に、なければ置く（上書きしない）。
+  // 押せないときは理由を知らせる。作ったら、ファイル一覧を読み直す
+  async function makeRandom() {
+    if (makingRandom) {
+      return;
+    }
+    if (randomBlocked !== null || target === null) {
+      setNotice(randomBlocked);
+      return;
+    }
+    setMakingRandom(true);
+    try {
+      const result = await createRandomPrograms(target);
+      setNotice(randomNotice(result));
+      if (result.created.length > 0) {
+        onSamplesSaved();
+      }
+    } catch (e) {
+      setNotice(`生成器と愚直解を作れません：${String(e)}`);
+    } finally {
+      setMakingRandom(false);
+    }
+  }
+
   // 「input! を作る」（D-194・D-195）：保存してある問題から作り、結果の枠に出す
   async function make(problemId: ProblemId) {
     if (making) {
@@ -513,6 +543,9 @@ function ProblemPane({
     if (name === "restart" && restarting) {
       return "書き直しています…";
     }
+    if (name === "makeRandom" && makingRandom) {
+      return "作っています…";
+    }
     return PROBLEM_BUTTONS.find((b) => b.name === name)?.label ?? name;
   }
 
@@ -536,6 +569,9 @@ function ProblemPane({
       case "createProblem":
         void create(problemId);
         break;
+      case "makeRandom":
+        void makeRandom();
+        break;
       case "restart":
         void restart();
         break;
@@ -548,20 +584,30 @@ function ProblemPane({
   // 見出しの行のボタン
   function headButton(name: string, problemId: ProblemId) {
     const busy =
-      (name === "makeInput" && making) || (name === "createProblem" && creating) || (name === "restart" && restarting);
+      (name === "makeInput" && making) ||
+      (name === "createProblem" && creating) ||
+      (name === "restart" && restarting) ||
+      (name === "makeRandom" && makingRandom);
+    // 押せない理由（「白紙から解き直す」「生成器と愚直解を作る」は押しても知らせる）
+    const packageBlocked = name === "restart" ? restartBlocked : name === "makeRandom" ? randomBlocked : null;
     const button = (
       <button
         key={name}
         type="button"
         className="problem-link"
-        aria-disabled={busy || (name === "saveSamples" && !target) || (name === "restart" && restartBlocked !== null)}
+        aria-disabled={busy || (name === "saveSamples" && !target) || packageBlocked !== null}
         onClick={() => runButton(name, problemId)}
       >
         {buttonLabel(name)}
       </button>
     );
     // 押せない理由は、ボタンに重ねたときに出す（「白紙から解き直す」は押しても知らせる。AC34-11）
-    const tip = name === "saveSamples" ? saveBlocked : name === "restart" ? (restartBlocked ?? undefined) : null;
+    const tip =
+      name === "saveSamples"
+        ? saveBlocked
+        : name === "restart" || name === "makeRandom"
+          ? (packageBlocked ?? undefined)
+          : null;
     return tip !== null ? (
       <span key={name} className="run-button-wrap" data-tip={tip}>
         {button}
@@ -575,7 +621,12 @@ function ProblemPane({
   function menuButton(name: string, problemId: ProblemId) {
     const blocked = name === "saveSamples" ? saveBlocked : undefined;
     // 「白紙から解き直す」は、押せないときも押せる形のままにし、押すと理由を知らせる（AC34-11。title だけでは気づきにくい）
-    const restartTip = name === "restart" ? (restartBlocked ?? undefined) : undefined;
+    const restartTip =
+      name === "restart"
+        ? (restartBlocked ?? undefined)
+        : name === "makeRandom"
+          ? (randomBlocked ?? undefined)
+          : undefined;
     return (
       <button
         key={name}
