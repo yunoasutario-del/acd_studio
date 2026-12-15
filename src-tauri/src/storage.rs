@@ -55,6 +55,34 @@ pub struct Layout {
     pub settings_tab_open: bool,
     #[serde(default)]
     pub settings_tab_active: bool,
+    // 「過去問」の「JOI」で選んだ小分け（Phase 36。元の版の D-260。yo1 など）。値は画面側が確かめる（知らなければ一次予選）。
+    // 前の state.json にはないので、なければ None。形が違う（文字列でない・空・16 文字を超える）ときも None にし、
+    // state.json 全体は読めない扱いにしない（F22 の 4）
+    #[serde(
+        default,
+        deserialize_with = "lenient_past_joi",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub past_joi: Option<String>,
+}
+
+// pastJoi の上限の長さ（文字の数）
+const PAST_JOI_MAX: usize = 16;
+
+// pastJoi を読む。どんな値でも読み、1〜16 文字の文字列だけを残す
+fn lenient_past_joi<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(match value {
+        serde_json::Value::String(text)
+            if !text.is_empty() && text.chars().count() <= PAST_JOI_MAX =>
+        {
+            Some(text)
+        }
+        _ => None,
+    })
 }
 
 fn default_sidebar_view() -> String {
@@ -1294,6 +1322,7 @@ mod tests {
                 past_tab_active: false,
                 settings_tab_open: true,
                 settings_tab_active: true,
+                past_joi: Some("ho".to_string()),
             },
             workspace: Some(PathBuf::from("/tmp/ws")),
             tabs: vec!["src/main.rs".to_string()],
@@ -1375,6 +1404,69 @@ mod tests {
         assert!(!state.layout.settings_tab_open);
         assert!(!state.layout.settings_tab_active);
         assert!(state.layout.past_tab_open);
+    }
+
+    // AC36-01 と F22 の 4：JOI の小分け（pastJoi）を書いて読める。Phase 36 より前の state.json（pastJoi がない）も読め、None になる
+    #[test]
+    fn loads_state_with_and_without_past_joi() {
+        let dir = TempDir::new("state-past-joi");
+        save_state(&dir.0, &sample_state()).unwrap();
+        let Ok(Loaded::Ok(state)) = load_state(&dir.0) else {
+            panic!("読めない");
+        };
+        assert_eq!(state.layout.past_joi.as_deref(), Some("ho"));
+        let mut value = serde_json::to_value(sample_state()).unwrap();
+        assert_eq!(value["layout"]["pastJoi"], "ho");
+        value["layout"].as_object_mut().unwrap().remove("pastJoi");
+        fs::write(dir.0.join(STATE_FILE), value.to_string()).unwrap();
+        let Ok(Loaded::Ok(state)) = load_state(&dir.0) else {
+            panic!("読めない");
+        };
+        assert_eq!(state.layout.past_joi, None);
+        assert_eq!(state.tabs, vec!["src/main.rs".to_string()]);
+    }
+
+    // F22 の 4：pastJoi の形が違っても（文字列でない・空・16 文字を超える）、state.json 全体は読め（退避しない）、pastJoi だけ None になる
+    #[test]
+    fn reads_a_bad_past_joi_as_none_without_moving_the_state_aside() {
+        let long = "y".repeat(17);
+        for bad in [
+            serde_json::json!(5),
+            serde_json::json!(true),
+            serde_json::json!(null),
+            serde_json::json!({ "kind": "ho" }),
+            serde_json::json!(["ho"]),
+            serde_json::json!(""),
+            serde_json::json!(long),
+        ] {
+            let dir = TempDir::new("state-bad-past-joi");
+            ensure_dir(&dir.0).unwrap();
+            let mut value = serde_json::to_value(sample_state()).unwrap();
+            value["layout"]["pastJoi"] = bad.clone();
+            fs::write(dir.0.join(STATE_FILE), value.to_string()).unwrap();
+            let Ok(Loaded::Ok(state)) = load_state(&dir.0) else {
+                panic!("読めない：{bad}");
+            };
+            assert_eq!(state.layout.past_joi, None, "{bad}");
+            assert_eq!(state.layout.sidebar_view, "debug", "{bad}");
+            assert_eq!(state.tabs, vec!["src/main.rs".to_string()], "{bad}");
+            // 退避していない（state.json だけがある）
+            let names: Vec<_> = fs::read_dir(&dir.0)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(names, vec![STATE_FILE.to_string()], "{bad}");
+        }
+        // 16 文字までの文字列は、そのまま読む（知らない値かは画面側が確かめる）
+        let dir = TempDir::new("state-unknown-past-joi");
+        ensure_dir(&dir.0).unwrap();
+        let mut value = serde_json::to_value(sample_state()).unwrap();
+        value["layout"]["pastJoi"] = serde_json::json!("y".repeat(16));
+        fs::write(dir.0.join(STATE_FILE), value.to_string()).unwrap();
+        let Ok(Loaded::Ok(state)) = load_state(&dir.0) else {
+            panic!("読めない");
+        };
+        assert_eq!(state.layout.past_joi, Some("y".repeat(16)));
     }
 
     #[test]

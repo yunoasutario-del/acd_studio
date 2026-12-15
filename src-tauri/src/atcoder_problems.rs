@@ -686,11 +686,14 @@ pub fn choose_user(
 
 // ---- 過去問の表（Phase 24 作業 2。D-242・F8 の 6・7） ----
 
-// 表の種類（元の版の Phase 24 の時点と同じ。AWC・JOI は、そのフェーズで足す）
-pub const CATEGORIES: [&str; 3] = ["abc", "arc", "agc"];
+// 表の種類（ABC・ARC・AGC と、Phase 36 の JOI。AWC〔元の版の D-255〕は入れていない。F22 の 1）
+pub const CATEGORIES: [&str; 4] = ["abc", "arc", "agc", "joi"];
 
-// コンテスト ID の種類。6 文字で、abc・arc・agc と数字 3 桁のものだけ（F8 の 6）
+// コンテスト ID の種類。6 文字で、abc・arc・agc と数字 3 桁のもの（F8 の 6）と、JOI の小分けに当たるもの（joi で始まるもの。Phase 36）
 pub fn category_of(contest: &str) -> Option<&'static str> {
+    if joi_kind(contest).is_some() {
+        return Some("joi");
+    }
     if contest.len() != 6 || !contest.is_ascii() {
         return None;
     }
@@ -714,6 +717,199 @@ fn label_key(label: &str) -> (String, u8, String) {
     (first, 0, chars.collect())
 }
 
+// ---- JOI の過去問の表（Phase 36。元の版の D-260。docs/windows-features-plan.md 19 章） ----
+
+// JOI の小分け（F22 の 2）。画面と state.json の pastJoi には、この名前（yo1 など）で渡す
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum JoiKind {
+    // 一次予選（joiNNNNyo1a〜c）
+    Yo1,
+    // 予選・二次予選（joiNNNNyo・joiNNNNyo2）
+    Yo,
+    // 本選（joiNNNNho・sf・final）
+    Ho,
+    // 春合宿（joiscNNNN・joiscNNNN-dayN・joispNNNN）
+    Sc,
+    // JOI Open（joiopenNNNN と、後ろに 1 文字付く形）
+    Open,
+    // JOIG（joig で始まるもの）
+    Joig,
+    // どれにも当たらない joi… のコンテスト
+    Other,
+}
+
+impl JoiKind {
+    // 画面から渡された名前を読む（知らない名前は None）
+    pub fn parse(name: &str) -> Option<JoiKind> {
+        Some(match name {
+            "yo1" => JoiKind::Yo1,
+            "yo" => JoiKind::Yo,
+            "ho" => JoiKind::Ho,
+            "sc" => JoiKind::Sc,
+            "open" => JoiKind::Open,
+            "joig" => JoiKind::Joig,
+            "other" => JoiKind::Other,
+            _ => return None,
+        })
+    }
+}
+
+// 頭の数字 4 桁と、その後ろ（数字 4 桁で始まらなければ None）
+fn split_year(text: &str) -> Option<(&str, &str)> {
+    let year = text.get(..4)?;
+    year.bytes()
+        .all(|byte| byte.is_ascii_digit())
+        .then(|| (year, &text[4..]))
+}
+
+// コンテスト ID の JOI の小分け（F22 の 2）。joi で始まらないもの・ID の形でないもの（大文字を含むものも）は None
+pub fn joi_kind(contest: &str) -> Option<JoiKind> {
+    if !valid_problem_id(contest) || contest.bytes().any(|byte| byte.is_ascii_uppercase()) {
+        return None;
+    }
+    let rest = contest.strip_prefix("joi")?;
+    if rest.starts_with('g') {
+        return Some(JoiKind::Joig);
+    }
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    let kind = if let Some(sc) = rest.strip_prefix("sc") {
+        split_year(sc)
+            .filter(|(_, tail)| tail.is_empty() || tail.strip_prefix("-day").is_some_and(digits))
+            .map(|_| JoiKind::Sc)
+    } else if let Some(sp) = rest.strip_prefix("sp") {
+        split_year(sp)
+            .filter(|(_, tail)| tail.is_empty())
+            .map(|_| JoiKind::Sc)
+    } else if let Some(open) = rest.strip_prefix("open") {
+        split_year(open)
+            .filter(|(_, tail)| {
+                tail.len() <= 1
+                    && tail
+                        .bytes()
+                        .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+            })
+            .map(|_| JoiKind::Open)
+    } else {
+        split_year(rest).and_then(|(_, tail)| match tail {
+            "yo1a" | "yo1b" | "yo1c" => Some(JoiKind::Yo1),
+            "yo" | "yo2" => Some(JoiKind::Yo),
+            "ho" | "sf" | "final" => Some(JoiKind::Ho),
+            _ => None,
+        })
+    };
+    Some(kind.unwrap_or(JoiKind::Other))
+}
+
+// JOI の記号の長さの上限（ABC などの表は 8 文字。F22 の 3）
+const JOI_INDEX_MAX: usize = 32;
+
+// 記号の上限の長さ（JOI のコンテストだけ長い）
+fn index_max(contest: &str) -> usize {
+    if joi_kind(contest).is_some() {
+        JOI_INDEX_MAX
+    } else {
+        8
+    }
+}
+
+// 回の中の記号の並べ方：数字の部分は数として比べる（K2 は K10 より前、2 は 10 より前。F22 の 2）
+fn natural_key(label: &str) -> Vec<(u8, u64, String)> {
+    let mut key = Vec::new();
+    let mut chars = label.chars().peekable();
+    while let Some(&first) = chars.peek() {
+        let is_digit = first.is_ascii_digit();
+        let mut part = String::new();
+        while let Some(&c) = chars.peek() {
+            if c.is_ascii_digit() != is_digit {
+                break;
+            }
+            part.push(c);
+            chars.next();
+        }
+        if is_digit {
+            key.push((0, part.parse::<u64>().unwrap_or(u64::MAX), part));
+        } else {
+            key.push((1, 0, part));
+        }
+    }
+    key
+}
+
+// JOI の表を作る（AC36-02〜04）。選んだ小分けのコンテストを新しい順に、列は「1・2・3 …」（その回の何問目か）、ますに記号
+pub fn build_joi_table(
+    kind: JoiKind,
+    contests: &[Contest],
+    pairs: &[ContestProblem],
+    models: Option<&Models>,
+    statuses: Option<&BTreeMap<String, Status>>,
+) -> PastTable {
+    let mut chosen: Vec<&Contest> = contests
+        .iter()
+        .filter(|contest| joi_kind(&contest.id) == Some(kind))
+        .collect();
+    chosen.sort_by(|a, b| {
+        b.start_epoch_second
+            .cmp(&a.start_epoch_second)
+            .then_with(|| b.id.cmp(&a.id))
+    });
+    let mut by_contest: HashMap<&str, BTreeMap<&str, &str>> = HashMap::new();
+    for pair in pairs {
+        if joi_kind(&pair.contest_id) == Some(kind)
+            && valid_problem_id(&pair.problem_id)
+            && !pair.problem_index.is_empty()
+            && pair.problem_index.len() <= JOI_INDEX_MAX
+        {
+            by_contest
+                .entry(pair.contest_id.as_str())
+                .or_default()
+                .insert(pair.problem_index.as_str(), pair.problem_id.as_str());
+        }
+    }
+    let rows: Vec<(&Contest, Vec<(&str, &str)>)> = chosen
+        .into_iter()
+        .filter_map(|contest| {
+            let labels = by_contest.get(contest.id.as_str())?;
+            let mut list: Vec<(&str, &str)> = labels
+                .iter()
+                .map(|(label, problem)| (*label, *problem))
+                .collect();
+            list.sort_by_key(|(label, _)| natural_key(label));
+            Some((contest, list))
+        })
+        .collect();
+    let width = rows.iter().map(|(_, list)| list.len()).max().unwrap_or(0);
+    let mut table = PastTable {
+        columns: (1..=width).map(|n| n.to_string()).collect(),
+        ..PastTable::default()
+    };
+    for (contest, list) in rows {
+        let mut cells: Vec<Option<PastCell>> = list
+            .into_iter()
+            .map(|(label, problem)| {
+                Some(PastCell {
+                    problem: problem.to_string(),
+                    difficulty: models.and_then(|models| difficulty_of(models, problem)),
+                    status: statuses.and_then(|statuses| statuses.get(problem).copied()),
+                    index: label.to_string(),
+                })
+            })
+            .collect();
+        cells.resize(width, None);
+        table.problem_count += cells.iter().flatten().count();
+        table.ac_count += cells
+            .iter()
+            .flatten()
+            .filter(|cell| cell.status == Some(Status::Ac))
+            .count();
+        table.rows.push(PastRow {
+            contest: contest.id.clone(),
+            cells,
+        });
+    }
+    table
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PastCell {
@@ -721,6 +917,8 @@ pub struct PastCell {
     pub difficulty: Option<Difficulty>,
     // AC 状況（ID がない・提出がない問題は None）
     pub status: Option<Status>,
+    // 問題の記号（A・Ex・K1・anagram など。JOI の表のますに出す。Phase 36）
+    pub index: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -795,6 +993,7 @@ pub fn build_table(
                     problem: problem.to_string(),
                     difficulty: models.and_then(|models| difficulty_of(models, problem)),
                     status: statuses.and_then(|statuses| statuses.get(*problem).copied()),
+                    index: label.clone(),
                 })
             })
             .collect::<Vec<_>>();
@@ -824,12 +1023,18 @@ pub struct PastView {
     pub errors: Vec<String>,
     // 提出を 20 回で読み切れなかった
     pub truncated: bool,
+    // JOI の表のとき、作った小分け（JOI でなければ None。Phase 36）
+    pub joi_kind: Option<JoiKind>,
+    // JOI の表のとき、「その他」の回があるか（Phase 36）
+    pub joi_other: bool,
 }
 
-// 過去問の表を返す（AC24-05〜10）。データのファイルは 24 時間（refresh なら読み直す）、提出は続きだけ
+// 過去問の表を返す（AC24-05〜10）。データのファイルは 24 時間（refresh なら読み直す）、提出は続きだけ。
+// joi は JOI の表の小分けの名前（JOI のときだけ使う。Phase 36）
 pub fn past_view(
     dir: &Path,
     category: &str,
+    joi: Option<&str>,
     choice: UserChoice,
     refresh: bool,
     now: SystemTime,
@@ -851,6 +1056,8 @@ pub fn past_view(
             user_source: UserSource::None,
             errors: vec!["表の種類が違います".to_string()],
             truncated: false,
+            joi_kind: None,
+            joi_other: false,
         };
     };
     let contests = load_data::<Vec<Contest>>(dir, refresh, now, fetch);
@@ -869,14 +1076,35 @@ pub fn past_view(
         push(&result.error);
         truncated = result.truncated;
     }
+    // JOI の表：「その他」の回があるか。小分けがない・知らない名前、「その他」の回がないのに「その他」のときは一次予選（F22 の 2・6）
+    let joi_other = category == "joi"
+        && contests.data.as_ref().is_some_and(|contests| {
+            contests
+                .iter()
+                .any(|contest| joi_kind(&contest.id) == Some(JoiKind::Other))
+        });
+    let joi_kind = (category == "joi").then(|| match joi.and_then(JoiKind::parse) {
+        Some(JoiKind::Other) if !joi_other => JoiKind::Yo1,
+        Some(kind) => kind,
+        None => JoiKind::Yo1,
+    });
     let table = match (&contests.data, &pairs.data) {
-        (Some(contests), Some(pairs)) => build_table(
-            category,
-            contests,
-            pairs,
-            models.data.as_ref(),
-            submissions.as_ref().map(|result| &result.saved.problems),
-        ),
+        (Some(contests), Some(pairs)) => match joi_kind {
+            Some(kind) => build_joi_table(
+                kind,
+                contests,
+                pairs,
+                models.data.as_ref(),
+                submissions.as_ref().map(|result| &result.saved.problems),
+            ),
+            None => build_table(
+                category,
+                contests,
+                pairs,
+                models.data.as_ref(),
+                submissions.as_ref().map(|result| &result.saved.problems),
+            ),
+        },
         _ => PastTable::default(),
     };
     PastView {
@@ -889,6 +1117,8 @@ pub fn past_view(
         },
         errors,
         truncated,
+        joi_kind,
+        joi_other,
     }
 }
 
@@ -927,8 +1157,8 @@ pub struct RetryView {
     pub has_status: bool,
 }
 
-// 問題の場所。過去問の表の種類（ABC・ARC・AGC）のコンテストだけを、コンテスト ID の順に返す。
-// 表の種類のコンテストになければ、ID の順で最初の 1 つ（D-263 の追記。F20 の 5）
+// 問題の場所。過去問の表の種類（ABC・ARC・AGC・JOI）のコンテストだけを、コンテスト ID の順に返す。
+// 表の種類のコンテストになければ、ID の順で最初の 1 つ（D-263 の追記。F20 の 5。JOI は Phase 36。記号は JOI だけ 32 文字まで〔F22 の 3〕）
 fn retry_places(pairs: &[ContestProblem], problem: &str) -> Vec<RetryPlace> {
     let mut all: Vec<&ContestProblem> = pairs
         .iter()
@@ -936,7 +1166,7 @@ fn retry_places(pairs: &[ContestProblem], problem: &str) -> Vec<RetryPlace> {
             pair.problem_id == problem
                 && valid_problem_id(&pair.contest_id)
                 && !pair.problem_index.is_empty()
-                && pair.problem_index.len() <= 8
+                && pair.problem_index.len() <= index_max(&pair.contest_id)
         })
         .collect();
     all.sort_by(|a, b| a.contest_id.cmp(&b.contest_id));
@@ -1002,9 +1232,23 @@ pub fn difficulties(dir: &Path, problems: &[String]) -> DifficultiesView {
 }
 
 // アプリで使う：過去問の表
-pub fn past(dir: &Path, category: &str, choice: UserChoice, refresh: bool) -> PastView {
+pub fn past(
+    dir: &Path,
+    category: &str,
+    joi: Option<&str>,
+    choice: UserChoice,
+    refresh: bool,
+) -> PastView {
     let _guard = DATA_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-    past_view(dir, category, choice, refresh, SystemTime::now(), &fetch)
+    past_view(
+        dir,
+        category,
+        joi,
+        choice,
+        refresh,
+        SystemTime::now(),
+        &fetch,
+    )
 }
 
 #[cfg(test)]
@@ -1625,6 +1869,300 @@ mod tests {
         }
     }
 
+    // AC36-02 と F22 の 2：コンテスト ID の形から JOI の小分けを決める（ID は形をまねたもの）
+    #[test]
+    fn tells_the_joi_kind_of_a_contest() {
+        use JoiKind::*;
+        for (id, kind) in [
+            ("joi2020yo1a", Yo1),
+            ("joi2027yo1b", Yo1),
+            ("joi2021yo1c", Yo1),
+            ("joi2006yo", Yo),
+            ("joi2020yo2", Yo),
+            ("joi2025ho", Ho),
+            ("joi2026sf", Ho),
+            ("joi2026final", Ho),
+            ("joisc2007", Sc),
+            ("joisc2013-day1", Sc),
+            ("joisc2012-day12", Sc),
+            ("joisp2025", Sc),
+            ("joiopen2025", Open),
+            ("joiopen2016x", Open),
+            ("joiopen20169", Open),
+            ("joig2025-open", Joig),
+            ("joigsp2025", Joig),
+            ("joig2026final", Joig),
+            // どれにも当たらない joi… は「その他」
+            ("joi2020yo1d", Other),
+            ("joi2020yo1", Other),
+            ("joi2020yo3", Other),
+            ("joi202yo", Other),
+            ("joisc2013-day", Other),
+            ("joisc2013-dayx", Other),
+            ("joisp2025-day1", Other),
+            ("joiopen2016ab", Other),
+            ("joiopen", Other),
+            ("joi-practice", Other),
+            ("joi", Other),
+        ] {
+            assert_eq!(joi_kind(id), Some(kind), "{id}");
+            assert_eq!(category_of(id), Some("joi"), "{id}");
+        }
+        // joi で始まらないもの・大文字・ID の形でないものは JOI ではない
+        for other in [
+            "abc481",
+            "jo2024ho",
+            "JOI2024HO",
+            "Joi2024ho",
+            "joi2024ho/x",
+            "",
+            "xjoi2024ho",
+        ] {
+            assert_eq!(joi_kind(other), None, "{other}");
+            assert_ne!(category_of(other), Some("joi"), "{other}");
+        }
+        // 名前の読み書き
+        for kind in [Yo1, Yo, Ho, Sc, Open, Joig, Other] {
+            let name = serde_json::to_value(kind).unwrap();
+            assert_eq!(JoiKind::parse(name.as_str().unwrap()), Some(kind));
+        }
+        assert_eq!(serde_json::to_value(Yo1).unwrap(), "yo1");
+        assert_eq!(serde_json::to_value(Joig).unwrap(), "joig");
+        for bad in ["", "YO1", "abc", "yo1 ", "others"] {
+            assert_eq!(JoiKind::parse(bad), None, "{bad}");
+        }
+    }
+
+    const JOI_CONTESTS: &str = r#"[
+        {"id": "joi2025ho", "start_epoch_second": 300, "duration_second": 1, "title": "x", "rate_change": "-"},
+        {"id": "joi2026sf", "start_epoch_second": 400, "duration_second": 1, "title": "x", "rate_change": "-"},
+        {"id": "joi2024ho", "start_epoch_second": 200, "duration_second": 1, "title": "x", "rate_change": "-"},
+        {"id": "joi2023ho", "start_epoch_second": 100, "duration_second": 1, "title": "x", "rate_change": "-"},
+        {"id": "joisc2007", "start_epoch_second": 50, "duration_second": 1, "title": "x", "rate_change": "-"},
+        {"id": "joi2020yo1a", "start_epoch_second": 60, "duration_second": 1, "title": "x", "rate_change": "-"},
+        {"id": "joi2099zz", "start_epoch_second": 70, "duration_second": 1, "title": "x", "rate_change": "-"},
+        {"id": "abc999", "start_epoch_second": 500, "duration_second": 1, "title": "x", "rate_change": "-"}
+    ]"#;
+    const JOI_PAIRS: &str = r#"[
+        {"contest_id": "joi2025ho", "problem_id": "joi2025ho_b", "problem_index": "B"},
+        {"contest_id": "joi2025ho", "problem_id": "joi2025ho_a", "problem_index": "A"},
+        {"contest_id": "joi2025ho", "problem_id": "joi2025ho_c", "problem_index": "C"},
+        {"contest_id": "joi2026sf", "problem_id": "joi2026sf_k10", "problem_index": "K10"},
+        {"contest_id": "joi2026sf", "problem_id": "joi2026sf_k2", "problem_index": "K2"},
+        {"contest_id": "joi2026sf", "problem_id": "joi2026sf_k1", "problem_index": "K1"},
+        {"contest_id": "joi2026sf", "problem_id": "joi2026sf_10", "problem_index": "10"},
+        {"contest_id": "joi2026sf", "problem_id": "joi2026sf_2", "problem_index": "2"},
+        {"contest_id": "joi2024ho", "problem_id": "joi2024ho_a", "problem_index": "A"},
+        {"contest_id": "joi2024ho", "problem_id": "joi2024ho_long", "problem_index": "abcdefghijklmnopqrstuvwxyzabcdef"},
+        {"contest_id": "joi2024ho", "problem_id": "joi2024ho_toolong", "problem_index": "abcdefghijklmnopqrstuvwxyzabcdefg"},
+        {"contest_id": "joi2024ho", "problem_id": "../x", "problem_index": "B"},
+        {"contest_id": "joisc2007", "problem_id": "joisc2007_anagra", "problem_index": "anagram"},
+        {"contest_id": "joisc2007", "problem_id": "joisc2007_buildi", "problem_index": "building"},
+        {"contest_id": "joi2020yo1a", "problem_id": "joi2020yo1a_a", "problem_index": "A"},
+        {"contest_id": "joi2099zz", "problem_id": "joi2099zz_a", "problem_index": "A"},
+        {"contest_id": "abc999", "problem_id": "abc999_a", "problem_index": "A"}
+    ]"#;
+
+    // AC36-02〜04：JOI の表。選んだ小分けのコンテストを新しい順に、列は「1・2・3 …」、回の中は記号の順（数字の部分は数として比べる）。
+    // ますに記号。記号は 32 文字まで（F22 の 3）。AC 数と問題数。問題がない回は出さない
+    #[test]
+    fn builds_the_joi_table() {
+        let contests: Vec<Contest> = serde_json::from_str(JOI_CONTESTS).unwrap();
+        let pairs: Vec<ContestProblem> = serde_json::from_str(JOI_PAIRS).unwrap();
+        let statuses: BTreeMap<String, Status> = [
+            ("joi2025ho_a".to_string(), Status::Ac),
+            ("joi2026sf_k2".to_string(), Status::Tried),
+            ("joi2026sf_k10".to_string(), Status::Ac),
+            ("abc999_a".to_string(), Status::Ac),
+        ]
+        .into_iter()
+        .collect();
+        let table = build_joi_table(JoiKind::Ho, &contests, &pairs, None, Some(&statuses));
+        assert_eq!(table.columns, vec!["1", "2", "3", "4", "5"]);
+        let rows: Vec<&str> = table.rows.iter().map(|row| row.contest.as_str()).collect();
+        assert_eq!(rows, vec!["joi2026sf", "joi2025ho", "joi2024ho"]);
+        let labels = |row: usize| -> Vec<Option<String>> {
+            table.rows[row]
+                .cells
+                .iter()
+                .map(|cell| cell.as_ref().map(|cell| cell.index.clone()))
+                .collect()
+        };
+        let some = |label: &str| Some(label.to_string());
+        assert_eq!(
+            labels(0),
+            vec![some("2"), some("10"), some("K1"), some("K2"), some("K10")]
+        );
+        assert_eq!(labels(1), vec![some("A"), some("B"), some("C"), None, None]);
+        assert_eq!(
+            labels(2),
+            vec![
+                some("A"),
+                some("abcdefghijklmnopqrstuvwxyzabcdef"),
+                None,
+                None,
+                None
+            ]
+        );
+        let sf = &table.rows[0].cells;
+        assert_eq!(sf[3].as_ref().unwrap().problem, "joi2026sf_k2");
+        assert_eq!(sf[3].as_ref().unwrap().status, Some(Status::Tried));
+        assert_eq!(sf[4].as_ref().unwrap().status, Some(Status::Ac));
+        assert_eq!(sf[0].as_ref().unwrap().difficulty, None);
+        assert_eq!(table.problem_count, 10);
+        assert_eq!(table.ac_count, 2);
+
+        // 春合宿：英単語の記号
+        let sc = build_joi_table(JoiKind::Sc, &contests, &pairs, None, None);
+        assert_eq!(sc.columns, vec!["1", "2"]);
+        assert_eq!(sc.rows.len(), 1);
+        let cell = sc.rows[0].cells[0].as_ref().unwrap();
+        assert_eq!(
+            (cell.problem.as_str(), cell.index.as_str()),
+            ("joisc2007_anagra", "anagram")
+        );
+        assert_eq!(sc.rows[0].cells[1].as_ref().unwrap().index, "building");
+        assert_eq!(sc.ac_count, 0);
+        // 「その他」と、回のない小分け
+        let other = build_joi_table(JoiKind::Other, &contests, &pairs, None, None);
+        assert_eq!(other.rows.len(), 1);
+        assert_eq!(other.rows[0].contest, "joi2099zz");
+        let open = build_joi_table(JoiKind::Open, &contests, &pairs, None, None);
+        assert!(open.rows.is_empty());
+        assert!(open.columns.is_empty());
+        assert_eq!(open.problem_count, 0);
+    }
+
+    // AC36-07：ABC などの表は今までと同じ（記号の上限も 8 文字のまま）。ますには記号も入る
+    #[test]
+    fn abc_tables_keep_their_shape_and_carry_the_index() {
+        let contests: Vec<Contest> = serde_json::from_str(CONTESTS).unwrap();
+        let mut pairs: Vec<ContestProblem> = serde_json::from_str(PAIRS).unwrap();
+        pairs.push(ContestProblem {
+            contest_id: "abc999".to_string(),
+            problem_id: "abc999_z".to_string(),
+            problem_index: "ABCDEFGHI".to_string(),
+        });
+        let table = build_table("abc", &contests, &pairs, None, None);
+        assert_eq!(table.columns, vec!["A", "D", "F", "H", "Ex"]);
+        let labels: Vec<Option<&str>> = table.rows[0]
+            .cells
+            .iter()
+            .map(|cell| cell.as_ref().map(|cell| cell.index.as_str()))
+            .collect();
+        assert_eq!(
+            labels,
+            vec![Some("A"), Some("D"), Some("F"), Some("H"), None]
+        );
+        assert_eq!(table.rows[1].cells[4].as_ref().unwrap().index, "Ex");
+        // JOI のコンテストは ABC の表に入らない
+        let joi_contests: Vec<Contest> = serde_json::from_str(JOI_CONTESTS).unwrap();
+        let joi_pairs: Vec<ContestProblem> = serde_json::from_str(JOI_PAIRS).unwrap();
+        let abc = build_table("abc", &joi_contests, &joi_pairs, None, None);
+        assert_eq!(abc.rows.len(), 1);
+        assert_eq!(abc.rows[0].contest, "abc999");
+    }
+
+    // AC36-01・02 と F22 の 2・6：JOI の表を返す。小分けがない・知らない名前は一次予選。
+    // 「その他」は、あるときだけ作り、ないときは一次予選。ABC などの表には JOI の欄が入らない
+    #[test]
+    fn returns_the_joi_view() {
+        let dir = temp_dir("past-joi");
+        let fetch = |url: &str| {
+            Ok(if url.ends_with("contests.json") {
+                JOI_CONTESTS.to_string()
+            } else if url.ends_with("contest-problem.json") {
+                JOI_PAIRS.to_string()
+            } else if url.ends_with("problem-models.json") {
+                MODELS.to_string()
+            } else {
+                submissions_json(&[(100, "joi2025ho_a", "AC")])
+            })
+        };
+        let choice = || UserChoice {
+            user: Some(FAKE_USER.to_string()),
+            source: UserSource::Settings,
+            error: None,
+        };
+        let view = |joi: Option<&str>| {
+            past_view(&dir, "joi", joi, choice(), false, SystemTime::now(), &fetch)
+        };
+        let ho = view(Some("ho"));
+        assert_eq!(ho.errors, Vec::<String>::new());
+        assert_eq!(ho.category, "joi");
+        assert_eq!(ho.joi_kind, Some(JoiKind::Ho));
+        assert!(ho.joi_other);
+        assert_eq!(ho.table.rows.len(), 3);
+        assert_eq!(ho.table.ac_count, 1);
+        let json = serde_json::to_string(&ho).unwrap();
+        assert!(json.contains("\"joiKind\":\"ho\""), "{json}");
+        assert!(json.contains("\"joiOther\":true"), "{json}");
+        assert!(json.contains("\"index\":\"K10\""), "{json}");
+        assert!(!json.contains(FAKE_USER), "{json}");
+        for joi in [None, Some("abc"), Some(""), Some("HO")] {
+            let first = view(joi);
+            assert_eq!(first.joi_kind, Some(JoiKind::Yo1), "{joi:?}");
+            assert_eq!(first.table.rows.len(), 1, "{joi:?}");
+            assert_eq!(first.table.rows[0].contest, "joi2020yo1a");
+        }
+        let other = view(Some("other"));
+        assert_eq!(other.joi_kind, Some(JoiKind::Other));
+        assert_eq!(other.table.rows[0].contest, "joi2099zz");
+        // ABC の表：JOI の欄は入らない
+        let abc = past_view(
+            &dir,
+            "abc",
+            Some("ho"),
+            choice(),
+            false,
+            SystemTime::now(),
+            &fetch,
+        );
+        assert_eq!(abc.joi_kind, None);
+        assert!(!abc.joi_other);
+        assert_eq!(abc.table.rows.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // 「その他」の回がないときは、「その他」を頼まれても一次予選
+        let dir = temp_dir("past-joi-no-other");
+        let contests = JOI_CONTESTS.replace("joi2099zz", "joi2019yo");
+        let pairs = JOI_PAIRS.replace("joi2099zz", "joi2019yo");
+        let fetch = |url: &str| {
+            Ok(if url.ends_with("contests.json") {
+                contests.clone()
+            } else if url.ends_with("contest-problem.json") {
+                pairs.clone()
+            } else if url.ends_with("problem-models.json") {
+                MODELS.to_string()
+            } else {
+                submissions_json(&[])
+            })
+        };
+        let view = past_view(
+            &dir,
+            "joi",
+            Some("other"),
+            choice(),
+            false,
+            SystemTime::now(),
+            &fetch,
+        );
+        assert!(!view.joi_other);
+        assert_eq!(view.joi_kind, Some(JoiKind::Yo1));
+        assert_eq!(view.table.rows[0].contest, "joi2020yo1a");
+        let yo = past_view(
+            &dir,
+            "joi",
+            Some("yo"),
+            choice(),
+            false,
+            SystemTime::now(),
+            &fetch,
+        );
+        assert_eq!(yo.table.rows[0].contest, "joi2019yo");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     const CONTESTS: &str = r#"[
         {"id": "abc998", "start_epoch_second": 100, "duration_second": 1, "title": "x", "rate_change": "-"},
         {"id": "abc999", "start_epoch_second": 200, "duration_second": 1, "title": "x", "rate_change": "-"},
@@ -1717,7 +2255,15 @@ mod tests {
             source: UserSource::Settings,
             error: None,
         };
-        let view = past_view(&dir, "abc", choice(), false, SystemTime::now(), &fetch);
+        let view = past_view(
+            &dir,
+            "abc",
+            None,
+            choice(),
+            false,
+            SystemTime::now(),
+            &fetch,
+        );
         assert_eq!(view.errors, Vec::<String>::new());
         assert_eq!(view.user_source, UserSource::Settings);
         assert_eq!(view.table.ac_count, 1);
@@ -1731,7 +2277,7 @@ mod tests {
             source: UserSource::None,
             error: None,
         };
-        let view = past_view(&dir, "abc", none, false, SystemTime::now(), &fetch);
+        let view = past_view(&dir, "abc", None, none, false, SystemTime::now(), &fetch);
         assert_eq!(view.user_source, UserSource::None);
         assert_eq!(view.table.ac_count, 0);
         // 読めなくても、保存してあるもので表を出す
@@ -1741,14 +2287,23 @@ mod tests {
                 "curl: (6) Could not resolve host: kenkoooo.com",
             ))
         };
-        let view = past_view(&dir, "abc", choice(), true, SystemTime::now(), &fail);
+        let view = past_view(&dir, "abc", None, choice(), true, SystemTime::now(), &fail);
         assert_eq!(view.table.rows.len(), 2);
         assert_eq!(view.table.ac_count, 1);
         assert_eq!(view.errors.len(), 1, "{:?}", view.errors);
         assert!(view.errors[0].contains("名前を引けません"));
         // 知らない種類は断る
         assert_eq!(
-            past_view(&dir, "ahc", choice(), false, SystemTime::now(), &fetch).errors,
+            past_view(
+                &dir,
+                "ahc",
+                None,
+                choice(),
+                false,
+                SystemTime::now(),
+                &fetch
+            )
+            .errors,
             vec!["表の種類が違います".to_string()]
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -1769,6 +2324,42 @@ mod tests {
     // AC34-03・05 と F20 の 5・6・足す条件 g・h：解き直しの一覧の情報は、保存してあるデータだけで作る（読みに行く手段を持たない）。
     // 場所は表の種類のコンテストだけ（2 つのコンテストにある問題は両方）。表の種類になければ最初の 1 つ。
     // ID・データはどれも偽のもの
+    // AC36-06 と D-263 の追記：解き直しの一覧の場所に、JOI のコンテストも表の種類として出る（表の種類でないコンテストは出さない）
+    #[test]
+    fn retry_places_include_joi_contests() {
+        let pairs: Vec<ContestProblem> = serde_json::from_str(
+            r#"[
+                {"contest_id": "joi2024ho", "problem_id": "joi2024ho_a", "problem_index": "A"},
+                {"contest_id": "fakedt_99", "problem_id": "joi2024ho_a", "problem_index": "C"},
+                {"contest_id": "joisc2007", "problem_id": "joisc2007_anagra", "problem_index": "anagram"},
+                {"contest_id": "joisc2008", "problem_id": "joisc2008_buildi", "problem_index": "buildings"}
+            ]"#,
+        )
+        .unwrap();
+        // JOI の記号は、表と同じく 32 文字まで（F22 の 3）
+        assert_eq!(
+            retry_places(&pairs, "joisc2008_buildi"),
+            vec![RetryPlace {
+                contest: "joisc2008".to_string(),
+                index: "buildings".to_string(),
+            }]
+        );
+        assert_eq!(
+            retry_places(&pairs, "joi2024ho_a"),
+            vec![RetryPlace {
+                contest: "joi2024ho".to_string(),
+                index: "A".to_string(),
+            }]
+        );
+        assert_eq!(
+            retry_places(&pairs, "joisc2007_anagra"),
+            vec![RetryPlace {
+                contest: "joisc2007".to_string(),
+                index: "anagram".to_string(),
+            }]
+        );
+    }
+
     #[test]
     fn builds_retry_info_from_saved_data_only() {
         let dir = temp_dir("retry");

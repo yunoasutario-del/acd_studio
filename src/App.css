@@ -3001,6 +3001,22 @@ body.hide-breadcrumbs .breadcrumbs {
   cursor: pointer;
 }
 
+/* JOI の表（Phase 36。元の版の D-260）：小分けの切り替えは表の種類の下の行。ますの記号は長ければ途中で切る（全部は説明に出す） */
+.past-joi-kinds {
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+
+.past-joi-label {
+  display: block;
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-default);
+  font-weight: normal;
+}
+
 /* AC は緑、提出したが AC していないものは黄（元の版の usage.md の表） */
 .past-ac {
   background: rgba(92, 184, 92, 0.3);
