@@ -1289,15 +1289,17 @@ pub async fn problem_marks(app: AppHandle) -> Result<problem_marks::Marks, Strin
 }
 
 // problem の記録を solved（self・editorial。null なら外す）にし、変えたあとの全部を返す。
-// 読めない・書けないときはエラーを返し、ファイルは今のまま（足す条件 a）
+// on は付けた日（"YYYY-MM-DD"。画面が手元の日付を渡す。solved があるときに使う。Phase 37。F23 の 1）。
+// 日の形が違う・読めない・書けないときはエラーを返し、ファイルは今のまま（足す条件 a）
 #[tauri::command]
 pub async fn set_problem_mark(
     problem: String,
     solved: Option<problem_marks::Solved>,
+    on: Option<String>,
     app: AppHandle,
 ) -> Result<problem_marks::Marks, String> {
     ensure_primary(&app)?;
-    let marks = problem_marks::set_mark(&app_dir(&app)?, &problem, solved);
+    let marks = problem_marks::set_mark(&app_dir(&app)?, &problem, solved, on.as_deref());
     notify_problem_marks_broken(&app);
     marks
 }

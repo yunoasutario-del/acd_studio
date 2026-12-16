@@ -5,8 +5,9 @@ import { invoke } from "@tauri-apps/api/core";
 // self は自力 AC、editorial は解説 AC
 export type Solved = "self" | "editorial";
 
-// 問題ごとの入れ物（Phase 34 で retry を足した。F20 の 1）。retry は解き直しの印を付けた日（"YYYY-MM-DD"）
-export type Mark = { solved?: Solved; retry?: string };
+// 問題ごとの入れ物（Phase 34 で retry を足した。F20 の 1）。retry は解き直しの印を付けた日（"YYYY-MM-DD"）。
+// solvedOn は「自力」「解説」を付けた日（"YYYY-MM-DD"。Phase 37 で足した。F23。Phase 36 までに付けた記録にはない）
+export type Mark = { solved?: Solved; solvedOn?: string; retry?: string };
 
 // 問題 ID → 記録（記録も印もない問題は入らない）
 export type Marks = Record<string, Mark>;
@@ -16,9 +17,10 @@ export function problemMarks(): Promise<Marks> {
   return invoke<Marks>("problem_marks");
 }
 
-// problem の記録を solved にする（null なら外す。印は残す）。変えたあとの全部を返す。失敗したら reject（ファイルは今のまま）
-export function setProblemMark(problem: string, solved: Solved | null): Promise<Marks> {
-  return invoke<Marks>("set_problem_mark", { problem, solved });
+// problem の記録を solved にする（null なら外す。印は残す）。on は付けた日（"YYYY-MM-DD"。記録が変わったときに Rust 側が使う）。
+// 変えたあとの全部を返す。失敗したら reject（ファイルは今のまま）
+export function setProblemMark(problem: string, solved: Solved | null, on: string): Promise<Marks> {
+  return invoke<Marks>("set_problem_mark", { problem, solved, on });
 }
 
 // problem の解き直しの印を、on の日（"YYYY-MM-DD"）にする（null なら外す。記録は残す）。変えたあとの全部を返す
