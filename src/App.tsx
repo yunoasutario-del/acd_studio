@@ -98,6 +98,7 @@ import ProblemPane, { type MarkState } from "./panels/ProblemPane";
 import { problemMarks, setProblemMark, setProblemRetry, type Marks, type Solved } from "./ipc/problemMarks";
 import { markOf, nextMark, retryOf } from "./past/pastTab";
 import { localDate } from "./past/retryRows";
+import { EDITORIAL_SORT_DEFAULT, type EditorialSort } from "./past/editorialRows";
 import { askRestartPackage, restartPackage } from "./ipc/scaffold";
 import { localStamp, mainPath, restartBlocked, restartNotice } from "./panels/restart";
 import { randomBlocked } from "./panels/randomPrograms";
@@ -357,6 +358,8 @@ function App() {
   // 「過去問」の「JOI」で選んだ小分け（Phase 36。元の版の D-260。state.json の pastJoi）。
   // 残した値のまま持ち、知らない値は PastProblems が一次予選として扱う（利用者が選び直すまで変えない。F22 の 2・4）
   const [pastJoi, setPastJoi] = useState<string | null>(null);
+  // 「過去問」の「解説 AC」の一覧の並べ方（Phase 37。元の版の D-261）。アプリを開いている間だけ残す（state.json には書かない。F23 の 9）
+  const [editorialSort, setEditorialSort] = useState<EditorialSort>(EDITORIAL_SORT_DEFAULT);
   // 設定2の待っている保存を済ませる（SettingsEditor が入れる。Phase 26 の足す条件 c）
   const settingsFlushRef = useRef<(() => Promise<void>) | null>(null);
   // 言語ごとの、今読めているスニペットと、ファイルを読めなかったときの理由（設定の画面の「スニペット」に出す。D-187・D-213）
@@ -584,7 +587,7 @@ function App() {
     return saveMarks((marks) => setProblemMark(problem, nextMark(markOf(marks, problem), pressed), localDate(new Date())));
   }
 
-  // 問題文の欄の「解き直す」・一覧の「外す」を押した（Phase 34。D-258）。印があれば外し、なければ今日（手元の日付）で付ける
+  // 問題文の欄の「解き直す」・一覧の「外す」・「解説 AC」の一覧の「解き直す」を押した（Phase 34・37。D-258・D-261）。印があれば外し、なければ今日（手元の日付）で付ける
   function handleRetry(problem: string) {
     return saveMarks((marks) => setProblemRetry(problem, retryOf(marks, problem) ? null : localDate(new Date())));
   }
@@ -2077,6 +2080,8 @@ function App() {
                   marks={markState.marks ?? {}}
                   marksBusy={markState.marks === null || markState.busy}
                   onRetry={(problem) => void handleRetry(problem)}
+                  editorialSort={editorialSort}
+                  onEditorialSort={setEditorialSort}
                 />
               </PaneBoundary>
             </div>

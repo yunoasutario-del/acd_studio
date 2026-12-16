@@ -58,8 +58,9 @@ export function solvedText(solved: Solved | undefined): string {
   return solved === "self" ? "自力" : solved === "editorial" ? "解説" : "—";
 }
 
-// 行を押したときに出す問題。場所があれば最初の場所。なければ問題 ID の最後の _ より前をコンテストにする（決まらなければ null）
-export function rowProblem(row: RetryRow): ProblemId | null {
+// 行を押したときに出す問題。場所があれば最初の場所。なければ問題 ID の最後の _ より前をコンテストにする（決まらなければ null）。
+// 「解説 AC」の一覧（Phase 37。editorialRows.ts）の行でも使うので、問題 ID と情報だけを受け取る
+export function rowProblem(row: Pick<RetryRow, "problem" | "info">): ProblemId | null {
   const first = row.info?.places[0];
   if (first) {
     return { contest: first.contest, task: row.problem };

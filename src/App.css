@@ -3071,6 +3071,28 @@ body.hide-breadcrumbs .breadcrumbs {
   cursor: default;
 }
 
+/* 「解説 AC」の一覧（Phase 37）：並べ方を選ぶ見出しと、「解き直す」の押された見た目 */
+.past-sort {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--fg-default);
+  font: inherit;
+  font-weight: bold;
+  cursor: pointer;
+}
+
+.past-refresh.selected {
+  background: var(--bg-base);
+  font-weight: bold;
+  border-color: var(--fg-default);
+}
+
+.editorial-retry-date {
+  margin-left: 6px;
+  color: var(--fg-secondary);
+}
+
 /* 設定1の右上のリンク（「JSON で開く」「設定2で開く」。Phase 26） */
 .settings-head-links {
   display: flex;

@@ -1,5 +1,6 @@
 // 中央の「過去問」のタブの中身（Phase 24。元の版の D-242。docs/windows-features-plan.md 7 章）。
-// ABC・ARC・AGC・JOI を切り替えると、行はコンテスト（新しい順）、列は問題の記号（JOI は何問目か）の表を出す。その右の「解き直し」では、解き直しの印を付けた問題の一覧（Phase 34。RetryList.tsx）。
+// ABC・ARC・AGC・JOI を切り替えると、行はコンテスト（新しい順）、列は問題の記号（JOI は何問目か）の表を出す。その右の「解き直し」では、解き直しの印を付けた問題の一覧（Phase 34。RetryList.tsx）、
+// 「解説 AC」では、「解説」と記録した問題の一覧（Phase 37。EditorialList.tsx）。
 // ますは diff（AtCoder のレートの色）。AC は緑（「解説」と記録した AC は紫。Phase 33）、提出したが AC していないものは黄。ますを押すと、その問題を問題文の欄に出す。
 // 読むのは、タブを開いたとき・表の種類を替えたとき（Rust 側が 24 時間・1 分を見て、読まずに保存を使うこともある）と「更新」だけ。
 // 「JOI」（Phase 36。元の版の D-260）では、表の上に小分けの切り替えを出し、列は「1・2・3 …」、ますは問題の記号。小分けを替えたときも読む（F22 の 6）
@@ -11,6 +12,8 @@ import { ratingColor } from "../sidebar/standingsView";
 import { joiKindOf, joiKindsShown } from "./pastJoi";
 import { cellClass, cellText, cellTitle, countText, markOf, PAST_CATEGORIES, retryOf, sourceText } from "./pastTab";
 import RetryList from "./RetryList";
+import EditorialList from "./EditorialList";
+import type { EditorialSort } from "./editorialRows";
 
 type Props = {
   // 「JOI」で選んだ小分け（state.json の pastJoi。App.tsx が持つ。知らない値・null は一次予選）
@@ -23,14 +26,20 @@ type Props = {
   marks: Marks;
   // 記録を読めていない・保存している間（一覧の「外す」を押せない）
   marksBusy: boolean;
-  // 一覧の「外す」を押した（Phase 34）
+  // 一覧の「外す」・「解説 AC」の一覧の「解き直す」を押した（Phase 34・37）
   onRetry: (problem: string) => void;
+  // 「解説 AC」の一覧の並べ方（Phase 37。App.tsx が持つ。アプリを開いている間は残る。F23 の 9）
+  editorialSort: EditorialSort;
+  onEditorialSort: (sort: EditorialSort) => void;
 };
 
-function PastProblems({ pastJoi, onPastJoi, onSelectProblem, marks, marksBusy, onRetry }: Props) {
+// 表の代わりに出している一覧（「解き直し」は Phase 34、「解説 AC」は Phase 37。どちらも覚えない）
+type PastList = "retry" | "editorial" | null;
+
+function PastProblems({ pastJoi, onPastJoi, onSelectProblem, marks, marksBusy, onRetry, editorialSort, onEditorialSort }: Props) {
   const [category, setCategory] = useState<PastCategory>("abc");
-  // 「解き直し」の一覧を出しているか（Phase 34。表の種類の切り替えの右に置く。覚えない）
-  const [retryShown, setRetryShown] = useState(false);
+  // 「解き直し」「解説 AC」の一覧を出しているか（表の種類の切り替えの右に置く。覚えない）
+  const [list, setList] = useState<PastList>(null);
   const [view, setView] = useState<PastView | null>(null);
   // view を頼んだときの表の種類と小分け（JOI の小分けを替えたとき、前の小分けの表を出さない）
   const [viewKey, setViewKey] = useState<string | null>(null);
@@ -87,7 +96,18 @@ function PastProblems({ pastJoi, onPastJoi, onSelectProblem, marks, marksBusy, o
       ))}
     </div>
   );
-  // 表の種類の切り替えと、その右の「解き直し」（Phase 34。D-258）
+  // 表の種類の切り替えと、その右の「解き直し」（Phase 34。D-258）・「解説 AC」（Phase 37。D-261）
+  const listTab = (value: Exclude<PastList, null>, label: string) => (
+    <button
+      type="button"
+      role="tab"
+      aria-selected={list === value}
+      className={`past-category ${list === value ? "selected" : ""}`}
+      onClick={() => setList(value)}
+    >
+      {label}
+    </button>
+  );
   const tabs = (
     <div className="past-categories" role="tablist">
       {PAST_CATEGORIES.map(({ value, label }) => (
@@ -95,32 +115,40 @@ function PastProblems({ pastJoi, onPastJoi, onSelectProblem, marks, marksBusy, o
           key={value}
           type="button"
           role="tab"
-          aria-selected={!retryShown && category === value}
-          className={`past-category ${!retryShown && category === value ? "selected" : ""}`}
+          aria-selected={list === null && category === value}
+          className={`past-category ${list === null && category === value ? "selected" : ""}`}
           onClick={() => {
             setCategory(value);
-            setRetryShown(false);
+            setList(null);
           }}
         >
           {label}
         </button>
       ))}
-      <button
-        type="button"
-        role="tab"
-        aria-selected={retryShown}
-        className={`past-category ${retryShown ? "selected" : ""}`}
-        onClick={() => setRetryShown(true)}
-      >
-        解き直し
-      </button>
+      {listTab("retry", "解き直し")}
+      {listTab("editorial", "解説 AC")}
     </div>
   );
-  if (retryShown) {
+  if (list === "retry") {
     return (
       <div className="past-view">
         <div className="past-header">{tabs}</div>
         <RetryList marks={marks} busy={marksBusy} onSelectProblem={onSelectProblem} onRetry={onRetry} />
+      </div>
+    );
+  }
+  if (list === "editorial") {
+    return (
+      <div className="past-view">
+        <div className="past-header">{tabs}</div>
+        <EditorialList
+          marks={marks}
+          busy={marksBusy}
+          sort={editorialSort}
+          onSort={onEditorialSort}
+          onSelectProblem={onSelectProblem}
+          onRetry={onRetry}
+        />
       </div>
     );
   }
