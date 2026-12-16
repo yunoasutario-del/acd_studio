@@ -579,9 +579,9 @@ function App() {
     }
   }
 
-  // 問題文の欄の「自力」「解説」を押した
+  // 問題文の欄の「自力」「解説」を押した。付けた日は今日（手元の日付。Phase 37。F23 の 1）
   function handleMark(problem: string, pressed: Solved) {
-    return saveMarks((marks) => setProblemMark(problem, nextMark(markOf(marks, problem), pressed)));
+    return saveMarks((marks) => setProblemMark(problem, nextMark(markOf(marks, problem), pressed), localDate(new Date())));
   }
 
   // 問題文の欄の「解き直す」・一覧の「外す」を押した（Phase 34。D-258）。印があれば外し、なければ今日（手元の日付）で付ける
