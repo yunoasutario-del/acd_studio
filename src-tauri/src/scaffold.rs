@@ -567,12 +567,16 @@ pub struct ContestCreated {
 }
 
 // コンテストの問題をすべて作る。list は問題の一覧、load は問題を返す。1 問ずつ順に取り、cancel が立ったら止める。
-// 取れなかった・書けなかった問題は、理由を付けて飛ばす（自動では読み直さない）
+// 取れなかった・書けなかった問題は、理由を付けて飛ばす（自動では読み直さない）。
+// prefetch は、一覧を読んだあと 1 回だけ呼ぶ（Phase 38。D-262。アプリでは problem::prefetch_contest：保存していない問題が
+// 2 問以上なら印刷用のページでまとめて読んで保存する。保存した問題は、load が読みに行かない）。止めるが立っていれば呼ばない（F24 の 9）
+#[allow(clippy::too_many_arguments)]
 pub fn create_contest(
     root: &Path,
     contest: &str,
     template: &Template,
     list: &dyn Fn(&str) -> Result<Vec<TaskEntry>, String>,
+    prefetch: &dyn Fn(&str, &[TaskEntry]),
     load: &dyn Fn(&ProblemId) -> Result<Problem, String>,
     cancel: &AtomicBool,
     on_event: &dyn Fn(ScaffoldEvent),
@@ -583,6 +587,9 @@ pub fn create_contest(
         .map_err(|error| format!("{error}（開始前のコンテストは、問題の一覧を読めません）"))?;
     on_event(ScaffoldEvent::Listed { total: tasks.len() });
     let (contest_dir, config_created) = prepare_contest_dir(root, contest, template.language)?;
+    if !cancel.load(Ordering::SeqCst) {
+        prefetch(contest, &tasks);
+    }
     let mut packages = Vec::new();
     let mut stopped = false;
     for (index, entry) in tasks.iter().enumerate() {
@@ -1653,6 +1660,7 @@ mod tests {
             "abc480",
             &default_template(),
             &list,
+            &|_, _| {},
             &load,
             &AtomicBool::new(false),
             &|event| events.lock().unwrap().push(event),
@@ -1706,6 +1714,7 @@ mod tests {
             "abc480",
             &default_template(),
             &list,
+            &|_, _| {},
             &load,
             &cancel,
             &|_| {},
@@ -1722,6 +1731,7 @@ mod tests {
             "abc999",
             &default_template(),
             &missing,
+            &|_, _| {},
             &load,
             &AtomicBool::new(false),
             &|_| {},
@@ -1737,9 +1747,108 @@ mod tests {
                 "../x",
                 &default_template(),
                 &never,
+                &|_, _| {},
                 &load,
                 &AtomicBool::new(false),
                 &|_| {}
+            )
+            .is_err()
+        );
+    }
+
+    // Phase 38（D-262・F24 の 9・足す条件 b）：一覧を読んだあと、1 問目より前に prefetch を 1 回だけ、一覧の全部を渡して呼ぶ。
+    // prefetch が保存した問題は、load が読みに行かない（アプリの load_problem は保存したものを使う。ここではそのまねをする）
+    #[test]
+    fn prefetches_once_before_the_first_task() {
+        let root = TempDir::new("prefetch");
+        let list = |_: &str| Ok(tasks(&["abc480_a", "abc480_b", "abc480_c"]));
+        let log = Mutex::new(Vec::new());
+        // 印刷用のページで a と b が取れた
+        let saved = Mutex::new(Vec::new());
+        let prefetch = |contest: &str, entries: &[TaskEntry]| {
+            let names: Vec<&str> = entries.iter().map(|entry| entry.task.as_str()).collect();
+            log.lock()
+                .unwrap()
+                .push(format!("prefetch {contest} {}", names.join(",")));
+            saved
+                .lock()
+                .unwrap()
+                .extend(["abc480_a".to_string(), "abc480_b".to_string()]);
+        };
+        let load = |id: &ProblemId| {
+            if !saved.lock().unwrap().contains(&id.task) {
+                log.lock().unwrap().push(format!("fetch {}", id.task));
+            }
+            Ok(problem(&[("1\n", "1\n")]))
+        };
+        let events = Mutex::new(Vec::new());
+        let created = create_contest(
+            &root.0,
+            "abc480",
+            &default_template(),
+            &list,
+            &prefetch,
+            &load,
+            &AtomicBool::new(false),
+            &|event| {
+                if let ScaffoldEvent::Started { task, .. } = event {
+                    events.lock().unwrap().push(task);
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(created.packages.len(), 3);
+        assert!(created.packages.iter().all(|p| p.error.is_none()));
+        assert_eq!(
+            *log.lock().unwrap(),
+            [
+                "prefetch abc480 abc480_a,abc480_b,abc480_c",
+                "fetch abc480_c"
+            ]
+        );
+        assert_eq!(
+            *events.lock().unwrap(),
+            ["abc480_a", "abc480_b", "abc480_c"]
+        );
+        assert!(root.0.join("abc480/abc480_c/test/sample-1.in").is_file());
+    }
+
+    // F24 の 9・足す条件 b：一覧を読んだときに「止める」が立っていれば、prefetch を呼ばず、問題も取らない。
+    // 一覧を読めなければ、prefetch を呼ばない
+    #[test]
+    fn does_not_prefetch_after_stop_or_without_a_list() {
+        let root = TempDir::new("prefetch-stop");
+        let cancel = AtomicBool::new(false);
+        let list = |_: &str| {
+            cancel.store(true, Ordering::SeqCst);
+            Ok(tasks(&["abc480_a", "abc480_b"]))
+        };
+        let never_prefetch: &dyn Fn(&str, &[TaskEntry]) = &|_, _| panic!("prefetch を呼ばない");
+        let never_load = |_: &ProblemId| -> Result<Problem, String> { panic!("読まない") };
+        let created = create_contest(
+            &root.0,
+            "abc480",
+            &default_template(),
+            &list,
+            never_prefetch,
+            &never_load,
+            &cancel,
+            &|_| {},
+        )
+        .unwrap();
+        assert!(created.stopped);
+        assert!(created.packages.is_empty());
+        let missing = |_: &str| Err("ページが見つかりません（404）".to_string());
+        assert!(
+            create_contest(
+                &root.0,
+                "abc999",
+                &default_template(),
+                &missing,
+                never_prefetch,
+                &never_load,
+                &AtomicBool::new(false),
+                &|_| {},
             )
             .is_err()
         );
@@ -1791,6 +1900,7 @@ mod tests {
             "abc999",
             &template,
             &list,
+            &|_, _| {},
             &load,
             &AtomicBool::new(false),
             &|_| {},

@@ -1988,6 +1988,10 @@ pub async fn create_contest_packages(
             &contest,
             &template,
             &|contest| problem::load_task_list(&dir, contest, false),
+            // 保存していない問題が 2 問以上なら、印刷用のページを 1 回読んでまとめて保存する（Phase 38。D-262）
+            &|contest, tasks| {
+                problem::prefetch_contest(&dir, contest, tasks);
+            },
             &|id| problem::load_problem(&dir, id, false),
             &cancel,
             &|event| {

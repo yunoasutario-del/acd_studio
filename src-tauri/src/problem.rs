@@ -246,9 +246,15 @@ pub(crate) fn fragment_sections(document: &Document) -> Vec<(String, NodeRef<'_>
 // 問題ページの HTML から問題を読み取る（ページの作りは 01 §2）
 pub fn parse_problem(html: &str) -> Result<Problem, String> {
     let document = Document::from(html);
+    parse_in(&Selection::from(document.root()))
+}
 
+// root の中（子孫）だけから問題を読み取る（Phase 38。D-262。parse_problem から分けた）。
+// 印刷用のページには、問題名・制限の行・#task-statement が問題の数だけあるので、文書全体を探さず、
+// 渡された区画の中だけを探す（F24 の足す条件 a）。問題ページでは root に文書全体を渡す
+fn parse_in(root: &Selection) -> Result<Problem, String> {
     // 問題名：span.h2 の、リンク（「解説」）を除いた文字
-    let heading = document.select("span.h2");
+    let heading = root.select("span.h2");
     if !heading.exists() {
         return Err("問題名が見つかりません（ページの作りが変わった可能性があります）".to_string());
     }
@@ -257,7 +263,7 @@ pub fn parse_problem(html: &str) -> Result<Problem, String> {
 
     // 制限：「実行時間制限: 2 sec / メモリ制限: 1024 MiB」の 1 行。
     // 英語の画面では「Time Limit: 2 sec / Memory Limit: 1024 MiB」になる
-    let limits = document
+    let limits = root
         .select("p")
         .iter()
         .map(|p| squash(p.text().as_ref()))
@@ -278,11 +284,11 @@ pub fn parse_problem(html: &str) -> Result<Problem, String> {
 
     // 問題文（日本語）。lang-ja がなければ（古い ABC など。Phase 32。D-256）、最初の #task-statement
     // （入れ子のときは外側。内側はその中に入るので、問題文は 1 回だけになる）
-    let lang_ja = document.select("#task-statement .lang-ja");
+    let lang_ja = root.select("#task-statement .lang-ja");
     let statement = if lang_ja.exists() {
         lang_ja
     } else {
-        document.select("#task-statement").first()
+        root.select("#task-statement").first()
     };
     if !statement.exists() {
         return Err(
@@ -436,10 +442,23 @@ pub fn load_problem(app_dir: &Path, id: &ProblemId, refresh: bool) -> Result<Pro
     }
     // 画面の言語を日本語にして取得する（指定しないと英語の画面になり、制限の行が「Time Limit:」になる。推測）
     let problem = parse_problem(&fetch(&format!("{}?lang=ja", id.url()))?)?;
-    let json =
-        serde_json::to_vec_pretty(&problem).map_err(|_| "問題を保存できません".to_string())?;
-    storage::write_atomic(&path, &json)?;
+    save_problem(app_dir, id, &problem)?;
     Ok(problem)
+}
+
+// 問題を保存する（D-112。「コンテストを作る」で印刷用のページから読んだものも同じ形で保存する。Phase 38）
+fn save_problem(app_dir: &Path, id: &ProblemId, problem: &Problem) -> Result<(), String> {
+    let json =
+        serde_json::to_vec_pretty(problem).map_err(|_| "問題を保存できません".to_string())?;
+    storage::write_atomic(&cache_path(app_dir, id), &json)
+}
+
+// 保存してあるか。load_problem と同じく、保存のファイルが読めて、問題として読めるもの（F24 の 8。
+// 壊れた保存は「保存していない」とする）
+fn is_saved(app_dir: &Path, id: &ProblemId) -> bool {
+    std::fs::read_to_string(cache_path(app_dir, id))
+        .ok()
+        .is_some_and(|text| serde_json::from_str::<Problem>(&text).is_ok())
 }
 
 // 保存してある問題だけを返す（取得しない。Phase 15 の input! を作るときに使う。D-194）
@@ -709,6 +728,102 @@ pub fn load_task_list(
         serde_json::to_vec_pretty(&tasks).map_err(|_| "問題の一覧を保存できません".to_string())?;
     storage::write_atomic(&path, &json)?;
     Ok(tasks)
+}
+
+// ---- 印刷用のページでまとめて読む（Phase 38。元の版の D-262。docs/windows-features-plan.md 21 章・F24） ----
+//
+// 「コンテストを作る」で、保存していない問題が PREFETCH_MIN 問以上あれば、印刷用のページ（全問題が 1 ページに入ったもの）を
+// 1 回読み、問題ごとの区画を問題ページと同じ読み取り（parse_in）で読んで、保存していない問題だけを保存する。
+// 取り出せなかった問題は、このあと今までどおり 1 問ずつ問題ページを読む。取得の間隔（MIN_INTERVAL）・上限は変えない
+
+// 印刷用のページで読むのは、保存していない問題がこの数以上のとき（1 問なら問題ページを読むのと回数が同じ）
+const PREFETCH_MIN: usize = 2;
+
+// 印刷用のページの URL（contest は形を確かめてから渡す）
+fn print_url(contest: &str) -> String {
+    format!("https://atcoder.jp/contests/{contest}/tasks_print?lang=ja")
+}
+
+// 印刷用のページから、記号（例：「A」）ごとの問題を読み取る。使えるものだけを返す。
+// 区画は span.h2 の親（D-262）。その中を parse_in で読む（区画の外は探さない）。次のものは使わない：
+// 見出しの頭が「<記号> - 」でないもの・読めない区画・span.h2 が 2 つ以上入る区画（F24 の 6）・ページに同じ記号が 2 つ以上あるもの
+pub fn parse_print_page(html: &str) -> BTreeMap<String, Problem> {
+    let document = Document::from(html);
+    // 記号ごとの結果（使えないものは None）
+    let mut found: BTreeMap<String, Option<Problem>> = BTreeMap::new();
+    for heading in document.select("span.h2").nodes() {
+        let text = squash(heading.text().as_ref());
+        let Some((label, _)) = text.split_once(" - ") else {
+            continue;
+        };
+        let label = label.trim();
+        if label.is_empty() {
+            continue;
+        }
+        let problem = heading
+            .parent()
+            .filter(|region| region.is_element())
+            .map(Selection::from)
+            .filter(|region| region.select("span.h2").length() == 1)
+            .and_then(|region| parse_in(&region).ok());
+        found
+            .entry(label.to_string())
+            // 同じ記号の 2 つ目からは、どちらも使わない
+            .and_modify(|first| *first = None)
+            .or_insert(problem);
+    }
+    found
+        .into_iter()
+        .filter_map(|(label, problem)| problem.map(|problem| (label, problem)))
+        .collect()
+}
+
+// 保存していない問題が PREFETCH_MIN 問以上あれば、印刷用のページを 1 回読んで保存する。保存した問題の数を返す。
+// 読めなくてもエラーにしない（その問題は 1 問ずつ読む）
+pub fn prefetch_contest(app_dir: &Path, contest: &str, tasks: &[TaskEntry]) -> usize {
+    prefetch_with(app_dir, contest, tasks, &fetch)
+}
+
+// prefetch_contest の中身。テストでは取得を差し替える
+fn prefetch_with(
+    app_dir: &Path,
+    contest: &str,
+    tasks: &[TaskEntry],
+    fetch: &dyn Fn(&str) -> Result<String, String>,
+) -> usize {
+    // ID の形を確かめる（問題 ID の部分は仮のもの）。URL に使うので、違えば読まない
+    if ProblemId::new(contest, "x").is_err() {
+        return 0;
+    }
+    // 保存していない問題（ID の形が違うものは除く）
+    let unsaved: Vec<(&TaskEntry, ProblemId)> = tasks
+        .iter()
+        .filter_map(|entry| {
+            ProblemId::new(contest, &entry.task)
+                .ok()
+                .map(|id| (entry, id))
+        })
+        .filter(|(_, id)| !is_saved(app_dir, id))
+        .collect();
+    if unsaved.len() < PREFETCH_MIN {
+        return 0;
+    }
+    // 読めなければ何もしない（1 問ずつ読む）。ログインなしで 404 なら、ログインしていればセッションで読み直す（fetch）
+    let Ok(html) = fetch(&print_url(contest)) else {
+        return 0;
+    };
+    let found = parse_print_page(&html);
+    // 一覧に同じ記号が 2 つ以上ある問題は使わない
+    let mut labels: BTreeMap<&str, usize> = BTreeMap::new();
+    for entry in tasks {
+        *labels.entry(entry.label.as_str()).or_default() += 1;
+    }
+    unsaved
+        .iter()
+        .filter(|(entry, _)| labels.get(entry.label.as_str()) == Some(&1))
+        .filter_map(|(entry, id)| found.get(&entry.label).map(|problem| (id, problem)))
+        .filter(|(id, problem)| save_problem(app_dir, id, problem).is_ok())
+        .count()
 }
 
 // 公式の問題ページを既定のブラウザで開く（D-110 の代替手段）。
@@ -1577,5 +1692,293 @@ mod tests {
         let started = Instant::now();
         wait_for_interval();
         assert!(started.elapsed() >= Duration::from_millis(900));
+    }
+
+    // ---- 印刷用のページ（Phase 38。D-262。21 章・F24） ----
+    // 作りものの最小の形（F24 の 1。実際のページは読んでいない。AtCoder の文は写していない）。
+    // 問題ごとの区画は、span.h2（「記号 - 問題名」）・制限の行・#task-statement を入れた div で、区画が並ぶ
+
+    fn print_region(heading: &str, limits: &str, statement: &str) -> String {
+        format!(
+            "<div class=\"col-sm-12 next-page\">\n<span class=\"h2\">\n    {heading}\n</span>\n\
+             <hr>\n<p>{limits}</p>\n{statement}\n</div>\n"
+        )
+    }
+
+    fn print_page(regions: &[String]) -> String {
+        format!(
+            "<html><body><div id=\"main-container\"><div class=\"row\">\n{}</div></div></body></html>",
+            regions.concat()
+        )
+    }
+
+    // PAGE（今の作りの問題ページ）の #task-statement
+    fn current_statement() -> &'static str {
+        let start = PAGE.find("<div id=\"task-statement\">").unwrap();
+        let end = PAGE.find("</body>").unwrap();
+        &PAGE[start..end]
+    }
+
+    const LIMITS: &str = "実行時間制限: 2 sec / メモリ制限: 1024 MiB";
+
+    // 古い ABC の問題ページから読んだものの、問題名と制限だけを替えたもの
+    fn old_problem(statement: &str, title: &str, time: &str, memory: &str) -> Problem {
+        Problem {
+            title: title.to_string(),
+            time_limit: time.to_string(),
+            memory_limit: memory.to_string(),
+            ..parse_problem(&old_page(statement)).unwrap()
+        }
+    }
+
+    // AC38-02・03・足す条件 a：区画ごとに、問題ページから読んだものと同じになり、ほかの問題の問題文・制限・サンプルが混ざらない
+    #[test]
+    fn reads_each_problem_of_the_print_page_from_its_own_region() {
+        let html = print_page(&[
+            print_region("A - Happy Birthday!", LIMITS, current_statement()),
+            print_region(
+                "B - 偽の問題その一",
+                "実行時間制限: 3 sec / メモリ制限: 64 MB",
+                OLD_HEADING_OUTSIDE,
+            ),
+            print_region(
+                "C - 偽の問題その二",
+                "実行時間制限: 4 sec / メモリ制限: 128 MB",
+                OLD_NESTED,
+            ),
+            print_region(
+                "D - 偽の問題その三",
+                "実行時間制限: 5 sec / メモリ制限: 256 MB",
+                OLD_NO_PART,
+            ),
+        ]);
+        let found = parse_print_page(&html);
+        assert_eq!(found.keys().collect::<Vec<_>>(), ["A", "B", "C", "D"]);
+        assert_eq!(found["A"], parse_problem(PAGE).unwrap());
+        assert_eq!(
+            found["B"],
+            old_problem(OLD_HEADING_OUTSIDE, "B - 偽の問題その一", "3 sec", "64 MB")
+        );
+        assert_eq!(
+            found["C"],
+            old_problem(OLD_NESTED, "C - 偽の問題その二", "4 sec", "128 MB")
+        );
+        assert_eq!(
+            found["D"],
+            old_problem(OLD_NO_PART, "D - 偽の問題その三", "5 sec", "256 MB")
+        );
+        // ほかの問題の中身が混ざらない
+        let marks = ["Yay!", "偽の文その一", "偽の文その二", "偽の文その三"];
+        for (index, problem) in found.values().enumerate() {
+            for (other, mark) in marks.iter().enumerate() {
+                let count = problem.statement_html.matches(mark).count();
+                assert_eq!(count > 0, index == other, "{} に {mark}", problem.title);
+            }
+        }
+        // 古い ABC の誤差の読み取りも、区画の中で同じ
+        assert_eq!(
+            output_tolerance(&found["B"].statement_html),
+            Some(Tolerance {
+                abs: true,
+                rel: true,
+                exponent: 6
+            })
+        );
+    }
+
+    // 決めたこと 6・D-262：同じ記号が 2 つ以上・読めない区画・span.h2 が 2 つ以上入る区画・記号のない見出しは使わない
+    #[test]
+    fn skips_unclear_regions_of_the_print_page() {
+        let good = |label: &str| print_region(&format!("{label} - 偽の問題"), LIMITS, OLD_NO_PART);
+        let unreadable = |label: &str| {
+            print_region(
+                &format!("{label} - 偽の問題"),
+                "制限の行がない",
+                OLD_NO_PART,
+            )
+        };
+        let html = print_page(&[
+            good("A"),
+            good("B"),
+            good("B"),
+            unreadable("C"),
+            // 1 つの区画に span.h2 が 2 つ
+            format!(
+                "<div>\n<span class=\"h2\">D - 偽の問題</span>\n<span class=\"h2\">E - 偽の問題</span>\n\
+                 <p>{LIMITS}</p>\n{OLD_NO_PART}\n</div>\n"
+            ),
+            print_region("偽の見出し", LIMITS, OLD_NO_PART),
+            good("G"),
+            unreadable("G"),
+            good("F"),
+        ]);
+        let found = parse_print_page(&html);
+        assert_eq!(found.keys().collect::<Vec<_>>(), ["A", "F"]);
+        assert_eq!(found["F"].title, "F - 偽の問題");
+        assert!(parse_print_page("<html><body><p>404</p></body></html>").is_empty());
+    }
+
+    fn prefetch_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "atcoder-studio-prefetch-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    // 一覧の行（問題 ID は「コンテスト_記号の小文字」）
+    fn entries(contest: &str, labels: &[&str]) -> Vec<TaskEntry> {
+        labels
+            .iter()
+            .map(|label| TaskEntry {
+                task: format!("{contest}_{}", label.to_lowercase()),
+                label: label.to_string(),
+                title: "例".to_string(),
+            })
+            .collect()
+    }
+
+    fn id(contest: &str, label: &str) -> ProblemId {
+        ProblemId::new(contest, &format!("{contest}_{}", label.to_lowercase())).unwrap()
+    }
+
+    // 記号ごとに、制限で見分けられる問題の区画
+    fn page_of(labels: &[&str]) -> String {
+        let regions: Vec<String> = labels
+            .iter()
+            .enumerate()
+            .map(|(index, label)| {
+                print_region(
+                    &format!("{label} - 偽の問題"),
+                    &format!("実行時間制限: {} sec / メモリ制限: 1024 MiB", index + 1),
+                    OLD_NO_PART,
+                )
+            })
+            .collect();
+        print_page(&regions)
+    }
+
+    // AC38-01・足す条件 b：保存していない問題が 2 問以上なら、印刷用のページを 1 回だけ読み、取り出せた問題を保存する。
+    // 保存したあとは、もう読まない（1 問ずつの読み込みも、保存したものを使う）
+    #[test]
+    fn prefetches_unsaved_problems_with_one_print_page() {
+        let dir = prefetch_dir("unsaved");
+        let page = page_of(&["A", "B", "C"]);
+        let calls = std::cell::RefCell::new(Vec::new());
+        let fetch = |url: &str| {
+            calls.borrow_mut().push(url.to_string());
+            Ok(page.clone())
+        };
+        let tasks = entries("abc100", &["A", "B", "C"]);
+        assert_eq!(prefetch_with(&dir, "abc100", &tasks, &fetch), 3);
+        assert_eq!(
+            *calls.borrow(),
+            ["https://atcoder.jp/contests/abc100/tasks_print?lang=ja"]
+        );
+        let found = parse_print_page(&page);
+        for label in ["A", "B", "C"] {
+            assert!(is_saved(&dir, &id("abc100", label)));
+            assert_eq!(
+                load_saved(&dir, &id("abc100", label)).unwrap(),
+                found[label]
+            );
+        }
+        // 2 回目は、すべて保存してあるので読まない
+        assert_eq!(prefetch_with(&dir, "abc100", &tasks, &fetch), 0);
+        assert_eq!(calls.borrow().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // AC38-04・決めたこと 8・足す条件 b：保存してある問題は書き直さない。保存していないのが 1 問以下なら読まない。
+    // 壊れた保存は保存していないとして、読めれば書き直す
+    #[test]
+    fn keeps_saved_problems_and_reads_only_when_two_or_more_are_unsaved() {
+        let dir = prefetch_dir("saved");
+        let page = page_of(&["A", "B", "C"]);
+        let calls = std::cell::Cell::new(0);
+        let fetch = |_: &str| {
+            calls.set(calls.get() + 1);
+            Ok(page.clone())
+        };
+        let earlier = Problem {
+            title: "A - 前に保存したもの".to_string(),
+            ..parse_problem(PAGE).unwrap()
+        };
+        // 一部だけ保存してある
+        save_problem(&dir, &id("abc100", "A"), &earlier).unwrap();
+        let before = std::fs::read(cache_path(&dir, &id("abc100", "A"))).unwrap();
+        let tasks = entries("abc100", &["A", "B", "C"]);
+        assert_eq!(prefetch_with(&dir, "abc100", &tasks, &fetch), 2);
+        assert_eq!(calls.get(), 1);
+        assert_eq!(
+            std::fs::read(cache_path(&dir, &id("abc100", "A"))).unwrap(),
+            before
+        );
+        assert_eq!(
+            load_saved(&dir, &id("abc100", "B")).unwrap().time_limit,
+            "2 sec"
+        );
+        // 保存していないのが 1 問なら、印刷用のページを読まない
+        save_problem(&dir, &id("abc200", "A"), &earlier).unwrap();
+        save_problem(&dir, &id("abc200", "B"), &earlier).unwrap();
+        let tasks = entries("abc200", &["A", "B", "C"]);
+        assert_eq!(prefetch_with(&dir, "abc200", &tasks, &fetch), 0);
+        assert_eq!(calls.get(), 1);
+        assert!(!is_saved(&dir, &id("abc200", "C")));
+        // 壊れた保存は保存していないとする（ほかに 1 問保存していなければ 2 問になるので読む）
+        storage::write_atomic(&cache_path(&dir, &id("abc300", "A")), b"{").unwrap();
+        save_problem(&dir, &id("abc300", "C"), &earlier).unwrap();
+        let tasks = entries("abc300", &["A", "B", "C"]);
+        assert_eq!(prefetch_with(&dir, "abc300", &tasks, &fetch), 2);
+        assert_eq!(calls.get(), 2);
+        assert_eq!(
+            load_saved(&dir, &id("abc300", "A")).unwrap().time_limit,
+            "1 sec"
+        );
+        assert_eq!(load_saved(&dir, &id("abc300", "C")).unwrap(), earlier);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // AC38-05 の一部・D-262：印刷用のページが読めない・ページにない・一覧に同じ記号が 2 つある問題は保存しない
+    // （このあと 1 問ずつ読む）。ID の形が違えば読まない
+    #[test]
+    fn leaves_problems_it_cannot_take_from_the_print_page() {
+        let dir = prefetch_dir("fallback");
+        let calls = std::cell::Cell::new(0);
+        let failing = |_: &str| -> Result<String, String> {
+            calls.set(calls.get() + 1);
+            Err(NOT_FOUND_LOGGED_OUT.to_string())
+        };
+        let tasks = entries("abc100", &["A", "B", "C"]);
+        assert_eq!(prefetch_with(&dir, "abc100", &tasks, &failing), 0);
+        assert_eq!(calls.get(), 1);
+        assert!(!dir.join("problems").exists());
+        // ページに C がなく、一覧に D が 2 つある
+        let page = page_of(&["A", "B", "D"]);
+        let fetch = |_: &str| {
+            calls.set(calls.get() + 1);
+            Ok(page.clone())
+        };
+        let mut tasks = entries("abc100", &["A", "B", "C", "D"]);
+        tasks.push(TaskEntry {
+            task: "abc100_d2".to_string(),
+            label: "D".to_string(),
+            title: "例".to_string(),
+        });
+        assert_eq!(prefetch_with(&dir, "abc100", &tasks, &fetch), 2);
+        assert_eq!(calls.get(), 2);
+        assert!(is_saved(&dir, &id("abc100", "A")));
+        assert!(is_saved(&dir, &id("abc100", "B")));
+        assert!(!is_saved(&dir, &id("abc100", "C")));
+        assert!(!is_saved(&dir, &id("abc100", "D")));
+        assert!(!is_saved(
+            &dir,
+            &ProblemId::new("abc100", "abc100_d2").unwrap()
+        ));
+        // ID の形が違えば、読まない
+        assert_eq!(prefetch_with(&dir, "../x", &tasks, &fetch), 0);
+        assert_eq!(calls.get(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
