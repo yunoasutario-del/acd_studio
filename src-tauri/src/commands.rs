@@ -1318,6 +1318,21 @@ pub async fn set_problem_retry(
     marks
 }
 
+// problem のメモを memo にする（空・空白だけなら消す）。on は書いた日（"YYYY-MM-DD"。画面が手元の日付を渡す。中身が変わったときだけ使う）。
+// 変えたあとの全部を返す。日の形が違う・10,000 文字を超える・読めない・書けないときはエラーを返し、ファイルは今のまま（Phase 39。22 章。F26）
+#[tauri::command]
+pub async fn set_problem_memo(
+    problem: String,
+    memo: String,
+    on: String,
+    app: AppHandle,
+) -> Result<problem_marks::Marks, String> {
+    ensure_primary(&app)?;
+    let marks = problem_marks::set_memo(&app_dir(&app)?, &problem, &memo, &on);
+    notify_problem_marks_broken(&app);
+    marks
+}
+
 // 解き直しの一覧に出す、問題ごとの場所・diff・AC 状況（Phase 34。17 章）。保存してあるデータだけで作り、読みに行かない
 #[tauri::command]
 pub async fn retry_problems(
@@ -2716,6 +2731,8 @@ mod tests {
         // Phase 33 で足したもの
         assert!(registered.contains("problem_marks"));
         assert!(registered.contains("set_problem_mark"));
+        // Phase 39 で足したもの
+        assert!(registered.contains("set_problem_memo"));
     }
 
     // Phase 23（AC23-08。F7）：画像を取得するのは load_problem_images だけ。問題を作る処理（scaffold.rs と、

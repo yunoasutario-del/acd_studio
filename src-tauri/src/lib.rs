@@ -219,6 +219,7 @@ pub fn run() {
             commands::problem_marks,
             commands::set_problem_mark,
             commands::set_problem_retry,
+            commands::set_problem_memo,
             commands::retry_problems,
             commands::load_task_list,
             commands::open_problem_page,

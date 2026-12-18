@@ -1,13 +1,14 @@
 // 自力 AC・解説 AC の記録（Phase 33。元の版の D-257。docs/windows-features-plan.md 16 章）と、
-// 解き直しの印（Phase 34。元の版の D-258。17 章）
+// 解き直しの印（Phase 34。元の版の D-258。17 章）と、問題ごとのメモ（Phase 39。元の版の D-263。22 章）
 //
-// 問題 ID ごとに「自力」「解説」と「解き直す」を手で付け、アプリのフォルダの problem-marks.json に残す。
-// 形：{ "version": 1, "problems": { "<問題 ID>": { "solved": "self" | "editorial", "solvedOn": "YYYY-MM-DD", "retry": "YYYY-MM-DD" } } }
-// （solved・retry は、どちらもないこともある。両方なければ項目を入れない。solvedOn は「自力」「解説」を付けた日で、
-// solved があるときだけ入る。Phase 37 で足した。F23）
+// 問題 ID ごとに「自力」「解説」と「解き直す」を手で付け、メモを書き、アプリのフォルダの problem-marks.json に残す。
+// 形：{ "version": 1, "problems": { "<問題 ID>": { "solved": "self" | "editorial", "solvedOn": "YYYY-MM-DD", "retry": "YYYY-MM-DD",
+// "memo": "<メモ>", "memoOn": "YYYY-MM-DD" } } }
+// （solved・retry・memo は、どれもないこともある。どれもなければ項目を入れない。solvedOn は「自力」「解説」を付けた日で、
+// solved があるときだけ入る。Phase 37 で足した。F23。memoOn はメモを最後に書いた日で、memo があるときだけ入る。F26）
 // 書き方・権限・読めないときの退避は、ほかの作業データと同じ（D-034〜D-036・D-039・D-041・D-173）。
-// 1 件ずつの読めない値（ID の形が違う・solved が知らない値・retry が日付の形でない）は捨てる（F19 の 4）。
-// 読むだけ（marks）ではファイルを作らない。書くのは set_mark・set_retry だけ（16 章の足す条件 b）
+// 1 件ずつの読めない値（ID の形が違う・solved が知らない値・retry が日付の形でない・memo が文字でないか空白だけか長すぎる）は捨てる（F19 の 4）。
+// 読むだけ（marks）ではファイルを作らない。書くのは set_mark・set_retry・set_memo だけ（16 章の足す条件 b）
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -45,12 +46,32 @@ pub struct Mark {
     // 解き直しの印を付けた日（"YYYY-MM-DD"。手元の日付を画面が渡す。F20 の 2）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retry: Option<String>,
+    // メモ（Phase 39。元の版の D-263。F26 の 3・4）。ただの文字で、MEMO_MAX_CHARS 文字まで。空白だけのものは持たない。
+    // 頭と終わりの空白も含めて、書いたとおりに持つ
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memo: Option<String>,
+    // メモを最後に書いた日（"YYYY-MM-DD"。手元の日付を画面が渡す。中身が変わったときだけ変わる）。memo があるときだけ持つ
+    #[serde(rename = "memoOn", skip_serializing_if = "Option::is_none")]
+    pub memo_on: Option<String>,
 }
 
 impl Mark {
     fn is_empty(&self) -> bool {
-        self.solved.is_none() && self.retry.is_none()
+        self.solved.is_none() && self.retry.is_none() && self.memo.is_none()
     }
+}
+
+// メモの長さの上限（Unicode の文字〔コードポイント〕の数。改行も 1 文字。画面の src/sidebar/memo.ts の MEMO_MAX_CHARS と同じ。F26 の 3）
+pub const MEMO_MAX_CHARS: usize = 10_000;
+
+// メモの長さ：Unicode の文字（コードポイント）の数（画面の memoLength と同じ数え方。UTF-16 の数ではない）
+pub fn memo_length(text: &str) -> usize {
+    text.chars().count()
+}
+
+// 持てるメモか：空白だけでなく、MEMO_MAX_CHARS 文字以下（F26 の 3・4）
+fn keeps_memo(text: &str) -> bool {
+    !text.trim().is_empty() && memo_length(text) <= MEMO_MAX_CHARS
 }
 
 // 問題 ID → 記録（記録のない問題は入らない）
@@ -100,6 +121,11 @@ fn parse_mark(item: &Value) -> Option<Mark> {
     let solved: Option<Solved> = item
         .get("solved")
         .and_then(|solved| serde_json::from_value(solved.clone()).ok());
+    // メモは、文字で、空白だけでなく、長すぎないときだけ使う（その値だけを捨てる。F26 の 4）
+    let memo = item
+        .get("memo")
+        .and_then(Value::as_str)
+        .filter(|text| keeps_memo(text));
     let mark = Mark {
         solved,
         // 付けた日は、solved があって日付の形のときだけ使う（F23 の 2）
@@ -110,6 +136,13 @@ fn parse_mark(item: &Value) -> Option<Mark> {
             .map(str::to_string),
         retry: item
             .get("retry")
+            .and_then(Value::as_str)
+            .filter(|on| valid_date(on))
+            .map(str::to_string),
+        memo: memo.map(str::to_string),
+        // 書いた日は、memo があって日付の形のときだけ使う（F26 の 4）
+        memo_on: memo
+            .and(item.get("memoOn"))
             .and_then(Value::as_str)
             .filter(|on| valid_date(on))
             .map(str::to_string),
@@ -142,6 +175,12 @@ fn to_json(marks: &Marks) -> Value {
             }
             if let Some(retry) = &mark.retry {
                 item.insert("retry".to_string(), serde_json::json!(retry));
+            }
+            if let Some(memo) = &mark.memo {
+                item.insert("memo".to_string(), serde_json::json!(memo));
+                if let Some(on) = &mark.memo_on {
+                    item.insert("memoOn".to_string(), serde_json::json!(on));
+                }
             }
             (id.clone(), Value::Object(item))
         })
@@ -241,6 +280,30 @@ fn set_retry_with(
     })
 }
 
+// メモだけを変える（ほかの値は残す）。中身が変わったときだけ、書いた日を on にする（同じ中身なら書かない）。
+// 空・空白だけなら memo と memoOn を消す。日の形と長さは、読む前に確かめる（F26 の 3・4）
+fn set_memo_with(
+    dir: &Path,
+    problem: &str,
+    memo: &str,
+    on: &str,
+    broken: &Mutex<Option<PathBuf>>,
+) -> Result<Marks, String> {
+    if !valid_date(on) {
+        return Err("書いた日の形が正しくありません".to_string());
+    }
+    if memo_length(memo) > MEMO_MAX_CHARS {
+        return Err(format!("メモは {MEMO_MAX_CHARS} 文字までです"));
+    }
+    let memo = (!memo.trim().is_empty()).then_some(memo);
+    update_with(dir, problem, broken, |mark| {
+        if mark.memo.as_deref() != memo {
+            mark.memo = memo.map(str::to_string);
+            mark.memo_on = memo.map(|_| on.to_string());
+        }
+    })
+}
+
 // 全部の記録（読むだけ。ファイルがなくても作らない）
 pub fn marks(dir: &Path) -> Result<Marks, String> {
     marks_with(dir, &BROKEN)
@@ -261,6 +324,13 @@ pub fn set_mark(
 // 変えたあとの全部を返す。日の形が違う・読めない・書けないときはエラー（ファイルは今のまま）
 pub fn set_retry(dir: &Path, problem: &str, on: Option<&str>) -> Result<Marks, String> {
     set_retry_with(dir, problem, on, &BROKEN)
+}
+
+// problem のメモを memo にする（空・空白だけなら消す。ほかの値がなければ項目を消す）。on は書いた日（"YYYY-MM-DD"。
+// 中身が変わったときだけ使う）。変えたあとの全部を返す。日の形が違う・MEMO_MAX_CHARS 文字を超える・読めない・書けないときはエラー
+// （ファイルは今のまま。Phase 39。F26 の 3・4）
+pub fn set_memo(dir: &Path, problem: &str, memo: &str, on: &str) -> Result<Marks, String> {
+    set_memo_with(dir, problem, memo, on, &BROKEN)
 }
 
 // 退避した先を 1 回だけ返す（commands.rs が知らせる）
@@ -318,17 +388,15 @@ mod tests {
     fn solved(solved: Solved) -> Mark {
         Mark {
             solved: Some(solved),
-            solved_on: None,
-            retry: None,
+            ..Mark::default()
         }
     }
 
     // retry だけの入れ物
     fn retry(on: &str) -> Mark {
         Mark {
-            solved: None,
-            solved_on: None,
             retry: Some(on.to_string()),
+            ..Mark::default()
         }
     }
 
@@ -337,7 +405,16 @@ mod tests {
         Mark {
             solved: Some(solved),
             solved_on: Some(on.to_string()),
-            retry: None,
+            ..Mark::default()
+        }
+    }
+
+    // メモと書いた日だけの入れ物（Phase 39。F26）
+    fn memo(text: &str, on: &str) -> Mark {
+        Mark {
+            memo: Some(text.to_string()),
+            memo_on: Some(on.to_string()),
+            ..Mark::default()
         }
     }
 
@@ -546,6 +623,7 @@ mod tests {
                 solved: Some(Solved::Editorial),
                 solved_on: Some(DAY.to_string()),
                 retry: Some("2026-11-12".to_string()),
+                ..Mark::default()
             }
         );
         // 印を外しても、記録は残る
@@ -777,6 +855,238 @@ mod tests {
             set_mark_with(&dir.0, "abc100_a", None, Some("x"), &broken).unwrap(),
             Marks::new()
         );
+        assert!(!dir.file().exists());
+    }
+
+    // 文字の数え方の境い目の例（Phase 39。足す条件 b）。画面のテスト（tests/memo.test.ts）も同じファイルを読む。
+    // 返すのは上限と、（名前・文字・Unicode の文字の数）の並び
+    fn length_cases() -> (usize, Vec<(String, String, usize)>) {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/memo-lengths.json")).unwrap();
+        let number = |value: &Value| usize::try_from(value.as_u64().unwrap()).unwrap();
+        let cases = fixture["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|case| {
+                let text: String = case["parts"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|part| part[0].as_str().unwrap().repeat(number(&part[1])))
+                    .collect();
+                (
+                    case["name"].as_str().unwrap().to_string(),
+                    text,
+                    number(&case["chars"]),
+                )
+            })
+            .collect();
+        (number(&fixture["max"]), cases)
+    }
+
+    // AC39-01：メモを書いて読み直せる。書いた日も残す。文字は書いたとおり（頭と終わりの空白・改行も）。
+    // 「解説」・解き直しの印とは別に持ち、どちらを変えても残る
+    #[test]
+    fn saves_and_reads_back_a_memo() {
+        let dir = TempDir::new("memo");
+        let broken = note();
+        let text = "  解き方：二分探索\n\nはまった所：境い目 \n";
+        let marks = set_memo_with(&dir.0, "abc100_a", text, DAY, &broken).unwrap();
+        assert_eq!(
+            marks,
+            Marks::from([("abc100_a".to_string(), memo(text, DAY))])
+        );
+        assert_eq!(marks_with(&dir.0, &broken).unwrap(), marks);
+        assert_eq!(
+            dir.raw(),
+            serde_json::json!({ "version": 1, "problems": { "abc100_a": { "memo": text, "memoOn": DAY } } })
+        );
+        set_mark_with(
+            &dir.0,
+            "abc100_a",
+            Some(Solved::Editorial),
+            Some(DAY),
+            &broken,
+        )
+        .unwrap();
+        set_retry_with(&dir.0, "abc100_a", Some(DAY), &broken).unwrap();
+        let marks = set_memo_with(&dir.0, "abc100_a", "別のメモ", NEXT_DAY, &broken).unwrap();
+        let expected = Mark {
+            solved: Some(Solved::Editorial),
+            solved_on: Some(DAY.to_string()),
+            retry: Some(DAY.to_string()),
+            memo: Some("別のメモ".to_string()),
+            memo_on: Some(NEXT_DAY.to_string()),
+        };
+        assert_eq!(marks["abc100_a"], expected);
+        // 画面に渡す形も memo・memoOn
+        assert_eq!(
+            serde_json::to_value(&marks["abc100_a"]).unwrap(),
+            serde_json::json!({
+                "solved": "editorial",
+                "solvedOn": DAY,
+                "retry": DAY,
+                "memo": "別のメモ",
+                "memoOn": NEXT_DAY
+            })
+        );
+        // 「解説」と印を外しても、メモは残る
+        set_mark_with(&dir.0, "abc100_a", None, None, &broken).unwrap();
+        let marks = set_retry_with(&dir.0, "abc100_a", None, &broken).unwrap();
+        assert_eq!(marks["abc100_a"], memo("別のメモ", NEXT_DAY));
+        assert_eq!(*lock(&broken), None);
+    }
+
+    // F26 の 4：書いた日は、中身が変わったときだけ変わる。同じ中身なら書かない
+    #[test]
+    fn memo_day_changes_only_with_the_text() {
+        let dir = TempDir::new("memo-day");
+        let broken = note();
+        set_memo_with(&dir.0, "abc100_a", "メモ", DAY, &broken).unwrap();
+        // 書き方の違う同じ中身に置き換えておき、同じ中身を書いたときにファイルを書き直さないことを見る
+        let pretty = serde_json::to_vec_pretty(&dir.raw()).unwrap();
+        fs::write(dir.file(), &pretty).unwrap();
+        let marks = set_memo_with(&dir.0, "abc100_a", "メモ", NEXT_DAY, &broken).unwrap();
+        assert_eq!(marks["abc100_a"], memo("メモ", DAY));
+        assert_eq!(fs::read(dir.file()).unwrap(), pretty);
+        // 終わりの空白 1 つでも、中身が変われば書いた日が変わる
+        let marks = set_memo_with(&dir.0, "abc100_a", "メモ ", NEXT_DAY, &broken).unwrap();
+        assert_eq!(marks["abc100_a"], memo("メモ ", NEXT_DAY));
+        assert_eq!(dir.raw()["problems"]["abc100_a"]["memoOn"], NEXT_DAY);
+    }
+
+    // AC39-03：空・空白だけにすると memo と memoOn が消え、ほかの値がなければ項目ごと消える。
+    // メモのない問題で空を書いても、ファイルを作らない
+    #[test]
+    fn clearing_a_memo_removes_it() {
+        let dir = TempDir::new("memo-clear");
+        let broken = note();
+        assert_eq!(
+            set_memo_with(&dir.0, "abc100_a", "", DAY, &broken).unwrap(),
+            Marks::new()
+        );
+        assert!(!dir.file().exists());
+        set_mark_with(&dir.0, "abc100_b", Some(Solved::Own), Some(DAY), &broken).unwrap();
+        for blank in ["", " ", "\n\t \r\n", "\u{3000}"] {
+            set_memo_with(&dir.0, "abc100_a", "メモ", DAY, &broken).unwrap();
+            let written = set_memo_with(&dir.0, "abc100_b", "メモ", DAY, &broken).unwrap();
+            assert_eq!(written["abc100_a"], memo("メモ", DAY), "{blank:?}");
+            assert_eq!(
+                written["abc100_b"].memo.as_deref(),
+                Some("メモ"),
+                "{blank:?}"
+            );
+            set_memo_with(&dir.0, "abc100_a", blank, NEXT_DAY, &broken).unwrap();
+            let marks = set_memo_with(&dir.0, "abc100_b", blank, NEXT_DAY, &broken).unwrap();
+            assert_eq!(
+                marks,
+                Marks::from([("abc100_b".to_string(), dated(Solved::Own, DAY))]),
+                "{blank:?}"
+            );
+            assert_eq!(
+                dir.raw(),
+                serde_json::json!({ "version": 1, "problems": { "abc100_b": { "solved": "self", "solvedOn": DAY } } }),
+                "{blank:?}"
+            );
+        }
+    }
+
+    // AC39-05・足す条件 b：境い目の例で、数え方（Unicode の文字の数）が例の数と同じになる。
+    // MEMO_MAX_CHARS 文字までは保存して読み直せ、超えたら断ってファイルを書かない
+    #[test]
+    fn limits_a_memo_to_max_chars() {
+        let (max, cases) = length_cases();
+        assert_eq!(max, MEMO_MAX_CHARS);
+        assert!(cases.iter().any(|(_, _, chars)| *chars <= max));
+        assert!(cases.iter().any(|(_, _, chars)| *chars > max));
+        let dir = TempDir::new("memo-length");
+        let broken = note();
+        for (name, text, chars) in &cases {
+            assert_eq!(memo_length(text), *chars, "{name}");
+            let before = fs::read(dir.file()).ok();
+            let result = set_memo_with(&dir.0, "abc100_a", text, DAY, &broken);
+            if *chars <= max {
+                assert_eq!(
+                    result.unwrap()["abc100_a"].memo.as_deref(),
+                    Some(text.as_str()),
+                    "{name}"
+                );
+                assert_eq!(
+                    marks_with(&dir.0, &broken).unwrap()["abc100_a"]
+                        .memo
+                        .as_deref(),
+                    Some(text.as_str()),
+                    "{name}"
+                );
+            } else {
+                assert!(result.is_err(), "{name}");
+                assert_eq!(fs::read(dir.file()).ok(), before, "{name}");
+            }
+        }
+        let empty = TempDir::new("memo-length-new");
+        assert!(set_memo_with(&empty.0, "abc100_a", &"a".repeat(max + 1), DAY, &broken).is_err());
+        assert!(!empty.file().exists());
+    }
+
+    // F26 の 4：読むときは、文字でない・空白だけ・長すぎる memo はその値だけを捨てる（ファイルは退避しない）。
+    // memoOn は memo があって日付の形のときだけ使う。メモだけの項目も読む
+    #[test]
+    fn reads_memo_items() {
+        let dir = TempDir::new("memo-items");
+        let broken = note();
+        let file = serde_json::json!({ "version": 1, "problems": {
+            "abc100_a": { "memo": "メモ", "memoOn": DAY },
+            "abc100_b": { "memo": "メモ" },
+            "abc100_c": { "memo": "メモ", "memoOn": "2026/11/12" },
+            "abc100_d": { "memo": 12, "memoOn": DAY, "solved": "self" },
+            "abc100_e": { "memo": " \n ", "memoOn": DAY },
+            "abc100_f": { "memo": "a".repeat(MEMO_MAX_CHARS + 1), "retry": DAY },
+            "abc100_g": { "memoOn": DAY },
+            "abc100_h": { "memo": "a".repeat(MEMO_MAX_CHARS), "memoOn": NEXT_DAY }
+        }});
+        fs::write(dir.file(), serde_json::to_vec(&file).unwrap()).unwrap();
+        let only_memo = |text: &str| Mark {
+            memo: Some(text.to_string()),
+            ..Mark::default()
+        };
+        let expected = Marks::from([
+            ("abc100_a".to_string(), memo("メモ", DAY)),
+            ("abc100_b".to_string(), only_memo("メモ")),
+            ("abc100_c".to_string(), only_memo("メモ")),
+            ("abc100_d".to_string(), solved(Solved::Own)),
+            ("abc100_f".to_string(), retry(DAY)),
+            (
+                "abc100_h".to_string(),
+                memo(&"a".repeat(MEMO_MAX_CHARS), NEXT_DAY),
+            ),
+        ]);
+        assert_eq!(marks_with(&dir.0, &broken).unwrap(), expected);
+        assert!(dir.backups().is_empty());
+        assert_eq!(*lock(&broken), None);
+    }
+
+    // 書いた日の形が違う・問題 ID の形が違うときは断り、ファイルを作らない（消すときも同じ）
+    #[test]
+    fn needs_an_exact_day_and_id_to_write_a_memo() {
+        let dir = TempDir::new("memo-bad");
+        let broken = note();
+        for bad in ["", "2026/11/12", "２０２６-11-12", "../x"] {
+            assert!(
+                set_memo_with(&dir.0, "abc100_a", "メモ", bad, &broken).is_err(),
+                "{bad:?}"
+            );
+            assert!(
+                set_memo_with(&dir.0, "abc100_a", "", bad, &broken).is_err(),
+                "{bad:?}"
+            );
+        }
+        for bad in ["", "../x", "ABC100_A", "abc100 a", &"a".repeat(65)] {
+            assert!(
+                set_memo_with(&dir.0, bad, "メモ", DAY, &broken).is_err(),
+                "{bad}"
+            );
+        }
         assert!(!dir.file().exists());
     }
 }
