@@ -23,7 +23,9 @@ export type Command =
   // サイドバーの中身（Phase 12 作業 1。D-182）
   | "showExplorer"
   | "showSearch"
-  | "showDebug";
+  | "showDebug"
+  // サイドバーの「メモ」（Phase 39。元の版の D-263。F26 の 1）
+  | "showMemo";
 
 export const COMMANDS: Command[] = [
   "toggleSidebar",
@@ -46,6 +48,7 @@ export const COMMANDS: Command[] = [
   "showExplorer",
   "showSearch",
   "showDebug",
+  "showMemo",
 ];
 
 // コマンドの名前（知らせ・設定の画面で使う。docs/usage.md の「キーの割り当て」の表と同じ）
@@ -70,6 +73,7 @@ export const COMMAND_LABELS: Record<Command, string> = {
   showExplorer: "エクスプローラー",
   showSearch: "検索",
   showDebug: "実行とデバッグ",
+  showMemo: "メモ",
 };
 
 export type KeyBinding = {
@@ -123,6 +127,8 @@ export const DEFAULT_KEY_BINDINGS: KeyBinding[] = forPlatform([
   { command: "showExplorer", key: "e", meta: true, ctrl: false, alt: false, shift: true },
   { command: "showSearch", key: "f", meta: true, ctrl: false, alt: false, shift: true },
   { command: "showDebug", key: "d", meta: true, ctrl: false, alt: false, shift: true },
+  // ⇧⌘M：サイドバーの「メモ」（Phase 39。元の版の D-263。Windows は Ctrl+Shift+M。F26 の 1）
+  { command: "showMemo", key: "m", meta: true, ctrl: false, alt: false, shift: true },
 ]);
 
 let keyBindings: KeyBinding[] = DEFAULT_KEY_BINDINGS;
@@ -240,6 +246,13 @@ function physicalKey(code: string): string | undefined {
     return letter[1].toLowerCase();
   }
   return /^Digit([0-9])$/.exec(code)?.[1];
+}
+
+// エディタが自分のキーの表（CodeMirror）より先にアプリへ渡すキーか：「メモ」に割り当てられているキーだけ（Phase 39。F26 の 1・足す条件 a）。
+// 既定の Ctrl+Shift+M（macOS は ⇧⌘M）は、CodeMirror の「診断の一覧」（Mod-Shift-m）と同じキーなので、メモに割り当てている間は
+// エディタで診断の一覧を開かない（macOS の動きの変更）。割り当てを変えれば、Mod-Shift-m は今までどおり診断の一覧を開く
+export function yieldsKeyToApp(event: KeyboardEvent): boolean {
+  return findCommand(event) === "showMemo";
 }
 
 export function findCommand(event: KeyboardEvent): Command | undefined {

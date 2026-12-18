@@ -1,5 +1,6 @@
 // 「過去問」の「解説 AC」の一覧（Phase 37。元の版の D-261。docs/windows-features-plan.md 20 章）。
-// 問題文の欄で「解説」を付けた問題すべて（AC 状況は問わない）を、問題・diff・AC 状況・付けた日・解き直しで出す。
+// 問題文の欄で「解説」を付けた問題すべて（AC 状況は問わない）を、問題・diff・AC 状況・付けた日・解き直し・メモで出す。
+// メモの列は 1 行目（マウスを乗せると全部。Phase 39。F26 の 8）。
 // 「付けた日」「問題」「diff」の見出しで並べ方を選び、同じ見出しで昇順・降順を入れ替える（並べ方は App.tsx が持つ。F23 の 9）。
 // 行を押すと問題文の欄に出す。「解説」を外すのは問題文の欄だけ。問題名は出さない。
 // 場所・diff・AC 状況は、解き直しの一覧と同じく、保存してある AtCoder Problems のデータと AC 状況だけで Rust 側が作り、読みに行かない（F23 の 3）
@@ -20,6 +21,7 @@ import {
   type EditorialSortKey,
 } from "./editorialRows";
 import { placeText, rowProblem, statusText } from "./retryRows";
+import { memoFirstLine, memoOf } from "../sidebar/memo";
 
 type Props = {
   marks: Marks;
@@ -110,6 +112,7 @@ function EditorialList({ marks, busy, sort, onSort, onSelectProblem, onRetry }: 
                 <th>AC 状況</th>
                 {header("date", "付けた日")}
                 <th>解き直し</th>
+                <th>メモ</th>
               </tr>
             </thead>
             <tbody>
@@ -117,6 +120,7 @@ function EditorialList({ marks, busy, sort, onSort, onSelectProblem, onRetry }: 
                 const target = rowProblem(row);
                 const difficulty = row.info?.difficulty ?? null;
                 const retry = retryCell(row, busy);
+                const memo = memoOf(marks, row.problem);
                 return (
                   <tr key={row.problem}>
                     <td className="retry-problem">
@@ -150,6 +154,9 @@ function EditorialList({ marks, busy, sort, onSort, onSelectProblem, onRetry }: 
                         解き直す
                       </button>
                       {retry.date && <span className="editorial-retry-date">{retry.date}</span>}
+                    </td>
+                    <td className="memo-cell" title={memo ?? undefined}>
+                      {memoFirstLine(memo)}
                     </td>
                   </tr>
                 );

@@ -6,6 +6,7 @@ import type { Mark, Marks, Solved } from "../ipc/problemMarks";
 // node のテスト（tests/pastTab.test.ts）からも読めるように、拡張子を付ける（tsconfig の allowImportingTsExtensions）
 import { difficultyLabel, EXPERIMENTAL_TIP } from "./difficulty.ts";
 import { userSourceLabel } from "./pastUser.ts";
+import { memoTip } from "../sidebar/memo.ts";
 
 // 表の種類（Phase 24 は ABC・ARC・AGC。Phase 36 で JOI を足した。AWC〔元の版の D-255〕は入れていない。F22 の 1）
 export const PAST_CATEGORIES = [
@@ -52,8 +53,16 @@ const MARK_LABEL: Record<Solved, string> = { self: "自力", editorial: "解説"
 // ますの説明（マウスを乗せたとき）：問題 ID・diff・AC 状況。showStatus は AC 状況を出しているか（ID があるか）。
 // AC は「自力 AC」「解説 AC」「AC（自力・解説の記録なし）」。AC していないますに記録があれば「記録：自力」などの行を足す
 // （ID がなく AC 状況を出していないときも足す。F19 の 6）。解き直しの印があれば、最後に「解き直す（付けた日 から）」（Phase 34）。
-// JOI の表は、diff の行の代わりに「記号 anagram」の形で記号の全部を出す（Phase 36。AC36-03）
-export function cellTitle(cell: PastCell, showStatus: boolean, mark?: Solved, retry?: string, category?: string): string {
+// JOI の表は、diff の行の代わりに「記号 anagram」の形で記号の全部を出す（Phase 36。AC36-03）。
+// メモがあれば、最後に「メモ：<1 行目>」（100 文字を超えたら切って「…」。Phase 39。F26 の 8）
+export function cellTitle(
+  cell: PastCell,
+  showStatus: boolean,
+  mark?: Solved,
+  retry?: string,
+  category?: string,
+  memo?: string,
+): string {
   const lines = [cell.problem];
   if (category === "joi") {
     lines.push(`記号 ${cell.index}`);
@@ -74,6 +83,10 @@ export function cellTitle(cell: PastCell, showStatus: boolean, mark?: Solved, re
   }
   if (retry) {
     lines.push(`解き直す（${retry} から）`);
+  }
+  const tip = memoTip(memo);
+  if (tip !== "") {
+    lines.push(`メモ：${tip}`);
   }
   return lines.join("\n");
 }

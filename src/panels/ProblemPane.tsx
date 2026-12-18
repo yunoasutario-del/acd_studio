@@ -20,6 +20,7 @@ import { problemDifficulties, type Difficulty } from "../ipc/atcoderProblems";
 import { difficultyLabel, EXPERIMENTAL_TIP, PROBLEMS_TIP } from "../past/difficulty";
 import { markOf, retryOf } from "../past/pastTab";
 import type { Marks, Solved } from "../ipc/problemMarks";
+import { memoOf } from "../sidebar/memo";
 import { ratingColor } from "../sidebar/standingsView";
 import { FAILED_NOTE, planFills, SLOT_CLASS, type ImageView } from "./problemImages";
 import { createProblemPackage, createRandomPrograms, describePackage, mainFile } from "../ipc/scaffold";
@@ -244,6 +245,8 @@ type Props = {
   onRestart: () => Promise<string | null>;
   // 「生成器と愚直解を作る」を押せない理由。押せるなら null（Phase 35。D-259。白紙から解き直すと同じ条件）
   randomBlocked: string | null;
+  // 「✎」を押した：サイドバーの「メモ」を出す（閉じない。Phase 39。D-263。F26 の 2）
+  onOpenMemo: () => void;
 };
 
 // 自力・解説の記録の、画面での状態（App.tsx が持つ）。marks は読めていなければ null。busy は保存している間。
@@ -274,6 +277,7 @@ function ProblemPane({
   restartBlocked,
   onRestart,
   randomBlocked,
+  onOpenMemo,
 }: Props) {
   const [state, setState] = useState<State>({ kind: "none" });
   // 「サンプルを保存」の結果の知らせ
@@ -721,6 +725,18 @@ function ProblemPane({
                     diff {difficultyLabel(difficulty.value)}
                   </span>
                 </>
+              )}
+              {/* メモのある問題には「✎」（Phase 39。元の版の D-263。AC39-01）。押すとサイドバーの「メモ」 */}
+              {memoOf(marks.marks, state.problem.task) !== undefined && (
+                <button
+                  type="button"
+                  className="problem-memo-mark"
+                  title="メモがあります（押すとサイドバーの「メモ」を出します）"
+                  aria-label="メモ"
+                  onClick={onOpenMemo}
+                >
+                  ✎
+                </button>
               )}
             </div>
             {/* 自力・解説の記録（Phase 33。元の版の D-257）。制限の行の下に右寄せ。どの問題にも付けられる。

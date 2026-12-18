@@ -3280,3 +3280,144 @@ body.hide-breadcrumbs .breadcrumbs {
     width: 72px;
   }
 }
+
+/* 問題ごとのメモ（Phase 39。元の版の D-263。F26）：問題文の欄の制限の行の「✎」 */
+.problem-memo-mark {
+  margin-left: 8px;
+  padding: 0 4px;
+  border: none;
+  background: none;
+  color: var(--fg-default);
+  font: inherit;
+  cursor: pointer;
+}
+
+.problem-memo-mark:hover {
+  color: var(--fg-strong);
+}
+
+/* サイドバーの「メモ」：上はメモの欄、下はメモのある問題の一覧 */
+.memo-panel {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+  padding: 0 12px 12px;
+  overflow-y: auto;
+}
+
+.memo-target {
+  color: var(--fg-secondary);
+  font-size: 12px;
+}
+
+.memo-input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 160px;
+  flex: 0 0 auto;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--bg-base);
+  color: var(--fg-default);
+  font: inherit;
+  font-size: 13px;
+  resize: vertical;
+}
+
+.memo-input:focus {
+  outline: 1px solid var(--accent-focus);
+  border-color: var(--accent-focus);
+}
+
+.memo-count {
+  align-self: flex-end;
+  color: var(--fg-muted);
+  font-size: 11px;
+}
+
+.memo-note {
+  margin: 0;
+  color: var(--fg-secondary);
+  font-size: 12px;
+}
+
+.memo-error {
+  margin: 0;
+  color: var(--lens-error);
+  font-size: 12px;
+}
+
+.memo-list-title {
+  margin-top: 10px;
+  color: var(--fg-secondary);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+}
+
+.memo-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.memo-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 4px 6px;
+  border: none;
+  border-radius: 3px;
+  background: none;
+  color: var(--fg-default);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.memo-row:hover:not(:disabled) {
+  background: var(--bg-list-selected);
+}
+
+.memo-row.selected {
+  background: var(--bg-list-selected);
+  color: var(--fg-strong);
+}
+
+.memo-row:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.memo-row-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.memo-row-place {
+  font-weight: bold;
+  white-space: nowrap;
+}
+
+.memo-row-date {
+  color: var(--fg-muted);
+  white-space: nowrap;
+}
+
+.memo-row-line,
+.memo-cell {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 「解き直し」「解説 AC」の一覧の「メモ」の列（1 行目。はみ出す所は「…」。マウスを乗せると全部） */
+.retry-table td.memo-cell {
+  max-width: 16em;
+  text-align: left;
+}
