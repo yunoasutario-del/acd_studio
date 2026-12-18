@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { basicSetup } from "codemirror";
-import { EditorState } from "@codemirror/state";
+import { EditorState, Prec } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import { indentWithTab } from "@codemirror/commands";
 import { acceptCompletion } from "@codemirror/autocomplete";
@@ -21,6 +21,7 @@ import { indentRainbow } from "./indentRainbow";
 import { errorLens } from "./errorLens";
 import { keepScrollOnClickFocus } from "./clickFocus";
 import { publishCursor } from "./breadcrumbTrail";
+import { yieldsKeyToApp } from "../keybindings";
 import {
   breakpointField,
   debugExtensions,
@@ -190,6 +191,10 @@ export function createEditorState(
     extensions: [
       EditorState.readOnly.of(readOnly),
       debugExtensions({ breakpoints: !readOnly }),
+      // 「メモ」に割り当てたキー（既定は Ctrl+Shift+M・⇧⌘M）は、エディタのキーの表より先に見て、エディタでは何もしない
+      // （CodeMirror の「診断の一覧」〔Mod-Shift-m〕を開かない。キーはウィンドウに届き、アプリが「メモ」を出す）。
+      // Phase 39。F26 の 1・足す条件 a。macOS の動きの変更（macOS の画面は未確認）。割り当てを変えれば、Mod-Shift-m は今までどおり
+      Prec.highest(EditorView.domEventHandlers({ keydown: (event) => yieldsKeyToApp(event) })),
       // Esc は、参照の一覧（⇧F12）が出ていれば閉じる（なければ何もしない）。F12・⇧F12 はキー割り当ての表で扱う（keybindings.ts）
       keymap.of([
         { key: "Tab", run: acceptCompletion },

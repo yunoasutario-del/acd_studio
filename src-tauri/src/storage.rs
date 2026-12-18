@@ -162,6 +162,8 @@ pub fn default_key_bindings() -> Vec<KeyBinding> {
         binding("showExplorer", "e", (true, false, true)),
         binding("showSearch", "f", (true, false, true)),
         binding("showDebug", "d", (true, false, true)),
+        // Phase 39（元の版の D-263。F26 の 1）：⇧⌘M メモ（Windows は Ctrl+Shift+M）
+        binding("showMemo", "m", (true, false, true)),
     ]
 }
 

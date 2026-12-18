@@ -81,6 +81,8 @@ import { setSnippets } from "./editor/snippets";
 import TabBar from "./editor/TabBar";
 import Breadcrumbs from "./editor/Breadcrumbs";
 import ContestView from "./sidebar/ContestView";
+import MemoPanel from "./sidebar/MemoPanel";
+import { createSaveQueue } from "./sidebar/memo";
 import { useTabs } from "./editor/useTabs";
 import {
   askDiscardChanges,
@@ -95,7 +97,7 @@ import {
 } from "./ipc/workspace";
 import BottomPanel, { type PanelTab } from "./panels/BottomPanel";
 import ProblemPane, { type MarkState } from "./panels/ProblemPane";
-import { problemMarks, setProblemMark, setProblemRetry, type Marks, type Solved } from "./ipc/problemMarks";
+import { problemMarks, setProblemMark, setProblemMemo, setProblemRetry, type Marks, type Solved } from "./ipc/problemMarks";
 import { markOf, nextMark, retryOf } from "./past/pastTab";
 import { localDate } from "./past/retryRows";
 import { EDITORIAL_SORT_DEFAULT, type EditorialSort } from "./past/editorialRows";
@@ -253,6 +255,24 @@ function ContestIcon() {
   );
 }
 
+// アクティビティバーの「メモ」（Phase 39。元の版の D-263。F26 の 2）。鉛筆
+function MemoIcon() {
+  return (
+    <svg
+      width="24"
+      height="24"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      aria-hidden="true"
+    >
+      <path d="M15.5 4.5l4 4L9 19H5v-4z" />
+      <path d="M13 7l4 4" />
+    </svg>
+  );
+}
+
 // アクティビティバーの下端の「設定」（Phase 8 作業 6。D-159）。歯車
 function SettingsIcon() {
   return (
@@ -306,13 +326,14 @@ const LSP_STATUS_TEXT: Record<Exclude<LspStatus, "none">, string> = {
 // 横幅を変えられる列（ファイル一覧・右列）の状態
 type ColumnState = { width: number; visible: boolean };
 // サイドバーの中身（Phase 12 作業 1。D-182）。エクスプローラー（ファイル一覧）・検索・実行とデバッグ・
-// コンテスト（Phase 18 作業 4。D-218）
-type SidebarView = "files" | "search" | "debug" | "contest";
+// コンテスト（Phase 18 作業 4。D-218）・メモ（Phase 39。元の版の D-263。F26 の 2）
+type SidebarView = "files" | "search" | "debug" | "contest" | "memo";
 const SIDEBAR_VIEWS: { view: SidebarView; label: string }[] = [
   { view: "files", label: "エクスプローラー" },
   { view: "search", label: "検索" },
   { view: "debug", label: "実行とデバッグ" },
   { view: "contest", label: "コンテスト" },
+  { view: "memo", label: "メモ" },
 ];
 function SidebarIcon({ view }: { view: SidebarView }) {
   switch (view) {
@@ -324,6 +345,8 @@ function SidebarIcon({ view }: { view: SidebarView }) {
       return <DebugIcon />;
     case "contest":
       return <ContestIcon />;
+    case "memo":
+      return <MemoIcon />;
   }
 }
 function sidebarViewOf(value: string): SidebarView {
@@ -453,6 +476,19 @@ function App() {
   const [markState, setMarkState] = useState<MarkState>({ marks: null, busy: false, error: null });
   // 保存している間は次を受け付けない（ボタンを押せなくする前の、続けての押下も止める。16 章の足す条件 e）
   const markSaving = useRef(false);
+  // problem-marks.json への保存の列（「自力」「解説」「解き直す」とメモ。Phase 39。F26 の 5・足す条件 c）。前の保存が終わってから次を送り、
+  // 送った順に結果の記録を使う。marksRef は、列の中で次の記録を決めるときに見る、いちばん新しい記録
+  const marksRef = useRef<Marks | null>(null);
+  marksRef.current = markState.marks;
+  const [enqueueMarks] = useState(() =>
+    createSaveQueue<Marks>((saved) => {
+      marksRef.current = saved;
+      setMarkState((state) => ({ ...state, marks: saved }));
+    }),
+  );
+  // サイドバーの「メモ」の書きかけを今すぐ保存する処理（閉じる前に呼ぶ）と、閉じるときに保存できず 1 回やめたか（F26 の 5）
+  const memoFlushRef = useRef<(() => Promise<boolean>) | null>(null);
+  const memoCloseFailed = useRef(false);
   // エラー一覧・実行ログの場所へ移る要求（Editor に渡す）
   const [reveal, setReveal] = useState<Reveal | null>(null);
   const revealSeq = useRef(0);
@@ -565,21 +601,33 @@ function App() {
 
   // 記録を変えて保存する（save は今の記録から次を決めて保存し、変えたあとの全部を返す）。
   // 保存できなければ、画面の記録は前のまま（16 章の足す条件 a）。保存している間は次を受け付けない（足す条件 e）
+  // 保存は列に入れ、前の保存（メモを含む）が終わってから、そのときのいちばん新しい記録で次を決める（Phase 39。足す条件 c）
   async function saveMarks(save: (marks: Marks) => Promise<Marks>) {
-    const marks = markState.marks;
-    if (markSaving.current || marks === null) {
+    if (markSaving.current || markState.marks === null) {
       return;
     }
     markSaving.current = true;
     setMarkState((state) => ({ ...state, busy: true, error: null }));
     try {
-      const saved = await save(marks);
-      setMarkState({ marks: saved, busy: false, error: null });
+      await enqueueMarks(() => save(marksRef.current ?? {}));
+      setMarkState((state) => ({ ...state, busy: false, error: null }));
     } catch (e) {
       setMarkState((state) => ({ ...state, busy: false, error: `記録を保存できません：${String(e)}` }));
     } finally {
       markSaving.current = false;
     }
+  }
+
+  // サイドバーの「メモ」の保存（Phase 39。F26 の 4・5）。書いた日は今日（手元の日付）。「自力」などと同じ列に入れる。
+  // 「自力」などのボタンは押せなくしない（busy は変えない）。失敗したら reject（MemoPanel が知らせる）
+  async function saveMemo(problem: string, memo: string) {
+    await enqueueMarks(() => setProblemMemo(problem, memo, localDate(new Date())));
+  }
+
+  // 問題文の欄の「✎」：サイドバーの「メモ」を出す（出していれば、そのまま。閉じない。F26 の 2）
+  function openMemo() {
+    setSidebarView("memo");
+    setSidebar((current) => ({ ...current, visible: true }));
   }
 
   // 問題文の欄の「自力」「解説」を押した。付けた日は今日（手元の日付。Phase 37。F23 の 1）
@@ -1476,6 +1524,9 @@ function App() {
       showSidebarView("search");
     } else if (command === "showDebug") {
       showSidebarView("debug");
+    } else if (command === "showMemo") {
+      // ⇧⌘M（Windows は Ctrl+Shift+M）：サイドバーの「メモ」（Phase 39。F26 の 1）
+      showSidebarView("memo");
     }
   }
 
@@ -1761,6 +1812,17 @@ function App() {
   // （レイアウトが次に戻らないだけで、データは失われない。Phase 10 作業 1。D-164）
   const beforeCloseRef = useRef(async () => {});
   beforeCloseRef.current = async () => {
+    // サイドバーの「メモ」の書きかけを先に保存する（Phase 39。F26 の 5）。保存できなければ、1 回だけ閉じるのをやめる
+    // （もう一度閉じると、書きかけを捨てて閉じる）
+    const memoSaved = (await memoFlushRef.current?.()) ?? true;
+    if (memoSaved) {
+      memoCloseFailed.current = false;
+    } else if (!memoCloseFailed.current) {
+      memoCloseFailed.current = true;
+      setError("メモを保存できなかったので、閉じるのをやめました（もう一度閉じると、書きかけのメモを捨てて閉じます）");
+      await cancelClose();
+      return;
+    }
     // 設定2の待っている保存を先に済ませる（Phase 26 の足す条件 c。画面で確かめられなければ未確認として記録する）
     try {
       await settingsFlushRef.current?.();
@@ -1835,7 +1897,7 @@ function App() {
         gridTemplateColumns: `${ACTIVITYBAR_WIDTH}px ${sidebarWidth}px 1px minmax(0, 1fr) 1px ${rightWidth}px`,
       }}
     >
-      {/* アクティビティバー（D-042・D-045）：サイドバーの中身の「エクスプローラー」「検索」「実行とデバッグ」（D-182）・「コンテスト」（D-218）。
+      {/* アクティビティバー（D-042・D-045）：サイドバーの中身の「エクスプローラー」「検索」「実行とデバッグ」（D-182）・「コンテスト」（D-218）・「メモ」（D-263）。
           いま出している中身を押すとサイドバーを閉じる。下端に「設定」（D-159） */}
       <nav className="activitybar">
         {SIDEBAR_VIEWS.map(({ view, label }) => {
@@ -1963,6 +2025,18 @@ function App() {
               onOpenPast={() => setCenterTabs((current) => openCenterTab(current, "past"))}
               onLogin={() => void handleLogin()}
               onStandings={handleContestStandings}
+            />
+          </PaneBoundary>
+        </div>
+        <div className="sidebar-view" hidden={sidebarView !== "memo"}>
+          <PaneBoundary name="メモ">
+            <MemoPanel
+              problem={currentProblem}
+              marks={markState.marks}
+              visible={sidebar.visible && sidebarView === "memo"}
+              onSave={saveMemo}
+              onSelectProblem={showProblem}
+              flushRef={memoFlushRef}
             />
           </PaneBoundary>
         </div>
@@ -2199,6 +2273,7 @@ function App() {
             restartBlocked={restartReason}
             onRestart={handleRestart}
             randomBlocked={randomReason}
+            onOpenMemo={openMemo}
           />
           </PaneBoundary>
         </section>

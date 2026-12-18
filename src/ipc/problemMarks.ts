@@ -6,10 +6,11 @@ import { invoke } from "@tauri-apps/api/core";
 export type Solved = "self" | "editorial";
 
 // 問題ごとの入れ物（Phase 34 で retry を足した。F20 の 1）。retry は解き直しの印を付けた日（"YYYY-MM-DD"）。
-// solvedOn は「自力」「解説」を付けた日（"YYYY-MM-DD"。Phase 37 で足した。F23。Phase 36 までに付けた記録にはない）
-export type Mark = { solved?: Solved; solvedOn?: string; retry?: string };
+// solvedOn は「自力」「解説」を付けた日（"YYYY-MM-DD"。Phase 37 で足した。F23。Phase 36 までに付けた記録にはない）。
+// memo は問題ごとのメモ、memoOn はメモを最後に書いた日（"YYYY-MM-DD"。Phase 39 で足した。F26）
+export type Mark = { solved?: Solved; solvedOn?: string; retry?: string; memo?: string; memoOn?: string };
 
-// 問題 ID → 記録（記録も印もない問題は入らない）
+// 問題 ID → 記録（記録も印もメモもない問題は入らない）
 export type Marks = Record<string, Mark>;
 
 // 全部の記録（読むだけ。読めず退避したときは、Rust 側が 1 回だけ知らせる）
@@ -26,4 +27,10 @@ export function setProblemMark(problem: string, solved: Solved | null, on: strin
 // problem の解き直しの印を、on の日（"YYYY-MM-DD"）にする（null なら外す。記録は残す）。変えたあとの全部を返す
 export function setProblemRetry(problem: string, on: string | null): Promise<Marks> {
   return invoke<Marks>("set_problem_retry", { problem, on });
+}
+
+// problem のメモを memo にする（空・空白だけなら消す。ほかの値は残す）。on は書いた日（"YYYY-MM-DD"。中身が変わったときに Rust 側が使う）。
+// memo は 10,000 文字まで（画面が切ってから送る）。変えたあとの全部を返す。失敗したら reject（ファイルは今のまま。Phase 39。F26）
+export function setProblemMemo(problem: string, memo: string, on: string): Promise<Marks> {
+  return invoke<Marks>("set_problem_memo", { problem, memo, on });
 }

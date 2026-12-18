@@ -14,6 +14,7 @@ import { cellClass, cellText, cellTitle, countText, markOf, PAST_CATEGORIES, ret
 import RetryList from "./RetryList";
 import EditorialList from "./EditorialList";
 import type { EditorialSort } from "./editorialRows";
+import { memoOf } from "../sidebar/memo";
 
 type Props = {
   // 「JOI」で選んだ小分け（state.json の pastJoi。App.tsx が持つ。知らない値・null は一次予選）
@@ -202,7 +203,14 @@ function PastProblems({ pastJoi, onPastJoi, onSelectProblem, marks, marksBusy, o
                         <button
                           type="button"
                           className={category === "joi" ? "past-cell-button past-joi-label" : "past-cell-button"}
-                          title={cellTitle(cell, showStatus, markOf(marks, cell.problem), retryOf(marks, cell.problem), category)}
+                          title={cellTitle(
+                            cell,
+                            showStatus,
+                            markOf(marks, cell.problem),
+                            retryOf(marks, cell.problem),
+                            category,
+                            memoOf(marks, cell.problem),
+                          )}
                           style={category !== "joi" && cell.difficulty ? { color: ratingColor(cell.difficulty.value) } : undefined}
                           onClick={() => onSelectProblem({ contest: row.contest, task: cell.problem })}
                         >

@@ -61,6 +61,7 @@
     "allow-problem-marks",
     "allow-set-problem-mark",
     "allow-set-problem-retry",
+    "allow-set-problem-memo",
     "allow-retry-problems",
     "allow-load-task-list",
     "allow-open-problem-page",
