@@ -26,7 +26,9 @@ function cell(problem: string, difficulty: number | null, status: PastCell["stat
 // ABC の表（AC 状況を出している）と、AC 状況のない場合・JOI の場合
 const ABC = { hasDifficulty: true, showStatus: true };
 const ABC_NO_STATUS = { hasDifficulty: true, showStatus: false };
-const JOI = { hasDifficulty: false, showStatus: true };
+// 表の名前（name）は、diff がない表の知らせに使う（小さな作業 2 の件 6 で足した）
+const JOI = { hasDifficulty: false, showStatus: true, name: "JOI" };
+const AWC = { hasDifficulty: false, showStatus: true, name: "AWC" };
 
 function filter(status: PastFilter["status"], min = "", max = ""): PastFilter {
   return { status, min, max };
@@ -195,6 +197,22 @@ test("AC40-04・足す条件 c：JOI の表では diff を使わず、入れた�
   assert.equal(cellMatches({ ...joiCell, status: "tried" }, marks, joiStatus), false);
   // JOI で欄が空なら知らせはない
   assert.deepEqual(resolveFilter(filter("retry"), JOI).notices, []);
+});
+
+test("AC40-04 の AWC（小さな作業 2 の件 6。S2-06）：AWC の表でも diff を使わず、状況は使える", () => {
+  assert.equal(tableHasDifficulty("awc"), false);
+  const f = filter("all", "1400", "");
+  const awc = resolveFilter(f, AWC);
+  assert.equal(awc.active, false);
+  assert.deepEqual(awc.notices, ["AWC の表には diff がないので、diff では絞り込んでいません"]);
+  assert.deepEqual(f, { status: "all", min: "1400", max: "" });
+  const awcCell = { problem: "awc9999_a", difficulty: null, status: null, index: "A" };
+  assert.equal(cellMatches(awcCell, marks, awc), true);
+  const untouchedAwc = resolveFilter(filter("untouched"), AWC);
+  assert.equal(untouchedAwc.active, true);
+  assert.deepEqual(untouchedAwc.notices, []);
+  assert.equal(cellMatches(awcCell, marks, untouchedAwc), true);
+  assert.equal(cellMatches({ ...awcCell, status: "ac" }, marks, untouchedAwc), false);
 });
 
 function view(rows: PastView["rows"]): PastView {

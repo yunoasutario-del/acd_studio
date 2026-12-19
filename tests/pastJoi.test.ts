@@ -6,14 +6,15 @@ import type { PastView } from "../src/ipc/atcoderProblems.ts";
 
 // ---- JOI の過去問の表（Phase 36。元の版の D-260。docs/windows-features-plan.md 19 章。偽の問題 ID） ----
 
-// F22 の 1：切り替えは ABC・ARC・AGC・JOI（その右に「解き直し」）。AWC は入れない
-test("表の種類の切り替えは ABC・ARC・AGC・JOI", () => {
+// F22 の 1：切り替えは ABC・ARC・AGC・AWC・JOI（その右に「解き直し」）。AWC は F28 で入れた
+test("表の種類の切り替えは ABC・ARC・AGC・AWC・JOI。AWC は F28 で入れた", () => {
   assert.deepEqual(
     PAST_CATEGORIES.map(({ value, label }) => [value, label]),
     [
       ["abc", "ABC"],
       ["arc", "ARC"],
       ["agc", "AGC"],
+      ["awc", "AWC"],
       ["joi", "JOI"],
     ],
   );
