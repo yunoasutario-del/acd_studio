@@ -30,6 +30,7 @@ use crate::problem::{self, ProblemId};
 use crate::problem_marks;
 use crate::python::{Interpreter, PythonSettings};
 use crate::python_bundle;
+use crate::reserve;
 use crate::run::{self, LogKind, RunControl, RunEvent};
 use crate::rust_library;
 use crate::sanitize::sanitize_statement;
@@ -1644,6 +1645,10 @@ pub async fn contest_period(
     refresh: bool,
     app: AppHandle,
 ) -> Result<submit::ContestPeriod, String> {
+    // テストのときだけの偽の開始の時刻（Phase 41。debug のビルドだけ。偽のときはトップを読まない）
+    if let Some((period, _)) = fake_period(&contest) {
+        return Ok(period);
+    }
     let tops = app.state::<submit::TopCache>().inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         submit::contest_period(&submit::Remote::app(), &contest, &tops, refresh)
@@ -2019,6 +2024,198 @@ pub async fn create_contest_packages(
 #[tauri::command]
 pub fn stop_scaffold(control: State<'_, ScaffoldControl>) {
     control.stop();
+}
+
+// ---- 「コンテストを作る」の予約（Windows 版の Phase 41。docs/windows-features-plan.md 25 章・F30） ----
+
+// 今の時刻（UNIX 時間の秒。PC の時計）
+fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+// 偽の開始の時刻の起点（偽の決まりがあるときに、はじめて聞かれた時刻）
+static FAKE_ORIGIN: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+
+// テストのときだけの偽の決まり（決めたこと 8）に合うコンテストなら、偽の開催期間（開始は起点の start_in 秒あと、長さは 100 分）。
+// release のビルドでは、決まりはいつもない（reserve::fake_from_env）
+fn fake_period(contest: &str) -> Option<(submit::ContestPeriod, reserve::FakeReserve)> {
+    let fake = reserve::fake_from_env().filter(|fake| fake.contest == contest)?;
+    let start = *FAKE_ORIGIN.get_or_init(unix_now) + fake.start_in;
+    let period = submit::ContestPeriod {
+        contest: contest.to_string(),
+        name: format!("{contest}（偽の開始の時刻）"),
+        start,
+        end: start + 6000,
+    };
+    Some((period, fake))
+}
+
+// 予約する（すぐ返る）。開始の時刻は、「作る」のときに読んで覚えたもの（contest_period。読み直さない）。
+// 開始の 24 時間前より前・始まったあと・もう予約があるときは断る。作る先は、今開いているフォルダ
+#[tauri::command]
+pub fn reserve_contest(
+    contest: String,
+    app: AppHandle,
+    workspace: State<'_, Workspace>,
+) -> Result<reserve::Reservation, String> {
+    let root = workspace.root()?;
+    ProblemId::new(&contest, "x")?;
+    let start = match fake_period(&contest) {
+        Some((period, _)) => period.start,
+        None => {
+            submit::remembered_period(&app.state::<submit::TopCache>(), &contest)
+                .ok_or_else(|| {
+                    "開始の時刻が分かりません。もう一度「作る」を押してください".to_string()
+                })?
+                .start
+        }
+    };
+    reserve::check_window(start, unix_now())?;
+    let ticket = app
+        .state::<reserve::ReserveControl>()
+        .reserve(&contest, start, root)?;
+    Ok(reserve::Reservation::from(&ticket))
+}
+
+// 予約の結果。取り消したら cancelled。late は、開始の 1 秒後から何秒過ぎて作り始めたか
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReserveOutcome {
+    cancelled: bool,
+    late: i64,
+    created: Option<ContestCreated>,
+}
+
+// 予約を進める：開始の 1 秒後まで時計だけを見て待ち、作る処理の番を取り、一覧を（読み直しつきで）読んで、
+// 「作る」と同じ create_contest で作る。終わるまで（取り消したら、そこで）返らない。
+// 窓が手前にないときは、設定の「コンテストの開始」の通知がオンなら、作り終えた・作れなかったことを知らせる（決めたこと 6）
+#[tauri::command]
+pub async fn run_reserved_contest(
+    generation: u64,
+    on_progress: tauri::ipc::Channel<reserve::ReserveEvent>,
+    on_event: tauri::ipc::Channel<ScaffoldEvent>,
+    app: AppHandle,
+) -> Result<ReserveOutcome, String> {
+    let dir = app_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let control = app.state::<reserve::ReserveControl>();
+        let Some(ticket) = control.ticket(generation) else {
+            return Ok(ReserveOutcome {
+                cancelled: true,
+                late: 0,
+                created: None,
+            });
+        };
+        let result = run_reservation(&app, &dir, &ticket, &on_progress, &on_event);
+        control.finish(generation);
+        let message = match &result {
+            Ok(ReserveOutcome {
+                created: Some(created),
+                ..
+            }) => {
+                let made = created
+                    .packages
+                    .iter()
+                    .filter(|result| result.error.is_none())
+                    .count();
+                Some(crate::notify::reserve_done_message(
+                    &ticket.contest,
+                    made,
+                    created.total,
+                ))
+            }
+            Ok(_) => None,
+            Err(error) => Some(crate::notify::reserve_failed_message(
+                &ticket.contest,
+                error,
+            )),
+        };
+        if let Some(message) = message {
+            let enabled = storage::notify_settings(&dir).contest_start;
+            if crate::notify::should_notify(enabled, crate::notify::main_window_focused(&app)) {
+                crate::notify::show(&app, message);
+            }
+        }
+        result
+    })
+    .await
+    .map_err(|_| "予約したコンテストの問題を作れません".to_string())?
+}
+
+fn run_reservation(
+    app: &AppHandle,
+    dir: &Path,
+    ticket: &reserve::Ticket,
+    on_progress: &tauri::ipc::Channel<reserve::ReserveEvent>,
+    on_event: &tauri::ipc::Channel<ScaffoldEvent>,
+) -> Result<ReserveOutcome, String> {
+    let reservations = app.state::<reserve::ReserveControl>();
+    let scaffold_control = app.state::<ScaffoldControl>();
+    // 偽の決まりで、一覧を初めの何回だけ偽の失敗にするか（release のビルドではいつも 0）
+    let fake_fails = fake_period(&ticket.contest).map_or(0, |(_, fake)| fake.list_fails);
+    let reads = std::cell::Cell::new(0_usize);
+    let prepared = reserve::prepare(
+        ticket.start,
+        &unix_now,
+        &|| std::thread::sleep(std::time::Duration::from_secs(1)),
+        &|| reservations.is_current(ticket.generation),
+        &mut || scaffold_control.begin().ok(),
+        &mut || {
+            reads.set(reads.get() + 1);
+            if reads.get() <= fake_fails {
+                return Err("偽の失敗（テストのための決まり）".to_string());
+            }
+            problem::load_task_list(dir, &ticket.contest, false)
+        },
+        &|event| {
+            let _ = on_progress.send(event);
+        },
+    );
+    match prepared {
+        reserve::Prepared::Cancelled => Ok(ReserveOutcome {
+            cancelled: true,
+            late: 0,
+            created: None,
+        }),
+        reserve::Prepared::Failed(error) => Err(error),
+        reserve::Prepared::Ready {
+            guard: _running,
+            cancel,
+            tasks,
+            late,
+        } => {
+            // 雛形は、作り始めるときの設定で読む（予約したあとに言語を変えても、作るときのもの）
+            let template = template_for(dir)?;
+            let created = scaffold::create_contest(
+                &ticket.root,
+                &ticket.contest,
+                &template,
+                &|_| Ok(tasks.clone()),
+                &|contest, tasks| {
+                    problem::prefetch_contest(dir, contest, tasks);
+                },
+                &|id| problem::load_problem(dir, id, false),
+                &cancel,
+                &|event| {
+                    let _ = on_event.send(event);
+                },
+            )?;
+            Ok(ReserveOutcome {
+                cancelled: false,
+                late,
+                created: Some(created),
+            })
+        }
+    }
+}
+
+// 予約を取り消す（待っている間と、一覧の読み直しの間。作り始めたあとは「止める」〔stop_scaffold〕）
+#[tauri::command]
+pub fn cancel_reservation(control: State<'_, reserve::ReserveControl>) {
+    control.cancel();
 }
 
 // パッケージ（作業領域のルートからの相対パス）で選んだ問題。なければ null（D-117）
