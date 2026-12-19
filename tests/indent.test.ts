@@ -19,6 +19,19 @@ test("2 マスのファイルは 2 マス、4 マスのファイルは 4 マス"
   assert.equal(detectIndentUnit("/**\n * 説明\n */\nint main() {\n  return 0;\n}\n"), "  ");
 });
 
+// 小さな作業 2 の件 3（F28。S2-03）：字下げが増えた所の増え幅で、いちばん多いものが 2 なら 2 マス、それ以外は 4 マス
+test("4 マスのファイルに、ぶら下げの字下げ（6 マスなど）の行が少しあっても 4 マス", () => {
+  const hanging = 'def main():\n    n = int(input())\n    for i in range(n):\n        print(i,\n              end="")\n    return\n';
+  assert.equal(detectIndentUnit(hanging), "    ");
+  assert.equal(detectIndentUnit("def f(a,\n      b):\n    return a + b\n"), "    ");
+  assert.equal(detectIndentUnit(hanging.replaceAll("\n", "\r\n")), "    ");
+});
+
+test("2 マスのファイルに、4 マスの増え幅が 1 か所あっても 2 マス。増え幅の数が同じなら 4 マス", () => {
+  assert.equal(detectIndentUnit("int main() {\n  int a = f(1,\n      2);\n  if (a) {\n    a++;\n  }\n}\n"), "  ");
+  assert.equal(detectIndentUnit("int main() {\n  int a;\n  if (a) {\n      a++;\n  }\n}\n"), "    ");
+});
+
 test("決まらないときは 4 マス（今までどおり）", () => {
   assert.equal(DEFAULT_INDENT_UNIT, "    ");
   for (const text of [

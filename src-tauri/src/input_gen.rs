@@ -2599,15 +2599,18 @@ fn python_line(targets: &[(String, Ty)]) -> Vec<String> {
 
 const INDENT: &str = "    ";
 
-// 書き込む先 text の字下げの 1 段（小さな作業 1 の件 6。画面の src/editor/indent.ts の detectIndentUnit と同じ決まり）。
-// 空白で始まる行（空白だけの行と、`*` で始まるブロックコメントの続きの行は見ない）の幅が、すべて 4 の倍数なら 4 マス、
-// すべて 2 の倍数なら 2 マス。それ以外・字下げのある行がない・タブで字下げした行があるときは、今までどおり 4 マス
+// 書き込む先 text の字下げの 1 段（小さな作業 1 の件 6。小さな作業 2 の件 3 で決まりを変えた。F28。
+// 画面の src/editor/indent.ts の detectIndentUnit と同じ決まり）。行を順に見て、字下げが前の行より深くなった所の
+// 増え幅を数え、いちばん多いもの（ほかのどの増え幅より多い）が 2 なら 2 マス。それ以外（4 などが多い・同じ数・
+// 増えた所がない）・タブで字下げした行があるときは、今までどおり 4 マス。
+// 空白だけの行と、`*` で始まるブロックコメントの続きの行は見ない（前の行にも数えない）
 pub(crate) fn indent_unit(text: &str) -> &'static str {
-    let mut widths = Vec::new();
+    let mut steps: HashMap<usize, usize> = HashMap::new();
+    let mut previous: Option<usize> = None;
     for line in text.lines() {
         let rest = line.trim_start_matches([' ', '\t']);
         let lead = &line[..line.len() - rest.len()];
-        if lead.is_empty() || rest.trim().is_empty() {
+        if rest.trim().is_empty() {
             continue;
         }
         if lead.contains('\t') {
@@ -2616,12 +2619,16 @@ pub(crate) fn indent_unit(text: &str) -> &'static str {
         if rest.starts_with('*') {
             continue;
         }
-        widths.push(lead.len());
+        let width = lead.len();
+        if let Some(previous) = previous
+            && width > previous
+        {
+            *steps.entry(width - previous).or_insert(0) += 1;
+        }
+        previous = Some(width);
     }
-    if !widths.is_empty()
-        && widths.iter().any(|width| width % 4 != 0)
-        && widths.iter().all(|width| width % 2 == 0)
-    {
+    let two = steps.get(&2).copied().unwrap_or(0);
+    if two > 0 && steps.iter().all(|(&step, &count)| step == 2 || count < two) {
         "  "
     } else {
         INDENT
@@ -3342,6 +3349,29 @@ mod tests {
         ] {
             assert_eq!(indent_unit(text), "    ", "{text:?}");
         }
+    }
+
+    // 小さな作業 2 の件 3（F28。S2-03。画面の tests/indent.test.ts と同じ例）：字下げが増えた所の増え幅で、
+    // いちばん多いものが 2 なら 2 マス、それ以外は 4 マス
+    #[test]
+    fn decides_the_indent_unit_by_the_most_common_step() {
+        // 4 マスのファイルに、ぶら下げの字下げ（6 マスなど）の行が少しあっても 4 マス
+        let hanging = "def main():\n    n = int(input())\n    for i in range(n):\n        print(i,\n              end=\"\")\n    return\n";
+        assert_eq!(indent_unit(hanging), "    ");
+        assert_eq!(
+            indent_unit("def f(a,\n      b):\n    return a + b\n"),
+            "    "
+        );
+        assert_eq!(indent_unit(&hanging.replace('\n', "\r\n")), "    ");
+        // 2 マスのファイルに、4 マスの増え幅が 1 か所あっても 2 マス。増え幅の数が同じなら 4 マス
+        assert_eq!(
+            indent_unit("int main() {\n  int a = f(1,\n      2);\n  if (a) {\n    a++;\n  }\n}\n"),
+            "  "
+        );
+        assert_eq!(
+            indent_unit("int main() {\n  int a;\n  if (a) {\n      a++;\n  }\n}\n"),
+            "    "
+        );
     }
 
     #[test]
