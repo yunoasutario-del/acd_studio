@@ -110,7 +110,8 @@ function PastProblems({
   // 絞り込み（Phase 40）。JOI の表は diff の欄を押せなくするだけで、入れた文字は消さない（足す条件 c）。
   // 表を読んでいる間は、AC 状況が要る状況も押せるままにする（表が届いてから決める）
   const hasDifficulty = tableHasDifficulty(category);
-  const resolved = shown ? resolveFilter(filter, { hasDifficulty, showStatus }) : null;
+  const name = PAST_CATEGORIES.find(({ value }) => value === category)?.label;
+  const resolved = shown ? resolveFilter(filter, { hasDifficulty, showStatus, name }) : null;
   const filtered = shown && resolved ? filterRows(shown, marks, resolved) : null;
   const statusUsable = shown === null || showStatus;
   const filterBar = (

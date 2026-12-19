@@ -13,6 +13,7 @@ use tauri_plugin_dialog::{
 };
 
 use crate::atcoder_problems;
+use crate::confirm;
 use crate::cpp::{self, CppSettings};
 use crate::debug::{
     self, BreakpointView, DebugControl, EvaluateContext, EvaluateView, FrameView, ScopeView,
@@ -139,16 +140,16 @@ fn ask_trust(
         .unwrap_or_else(|| root.to_string_lossy().into_owned());
     let home = toolchain::home_dir();
     let message = trust::confirmation_message(&name, &trust::inspect(root, home.as_deref()));
-    let trusted = app
+    // 既定（Enter）は「信頼しない」、Esc・× は「キャンセル」（どちらも今までの「信頼しない」と同じに記録する）。
+    // 「信頼する」を押したときだけ信頼する（小さな作業 2 の件 2。F28）
+    let result = app
         .dialog()
         .message(message)
         .title("このフォルダを信頼しますか")
         .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            "信頼する".to_string(),
-            "信頼しない".to_string(),
-        ))
-        .blocking_show();
+        .buttons(confirm::TRUST.buttons())
+        .blocking_show_with_result();
+    let trusted = confirm::TRUST.accepted(&result);
     record.folders.retain(|folder| folder != root);
     record.denied.retain(|folder| folder != root);
     if trusted {
@@ -375,22 +376,23 @@ pub fn file_stamps(
 }
 
 // 外部で変更されたファイルに未保存の編集があるとき、「再読み込み／上書き」を選んでもらう（D-038）。
-// 戻り値は、再読み込みを選んだら true
+// 戻り値は "reload"・"overwrite"・"cancel"（Esc・×。何もしない。小さな作業 2 の件 2。F28。今までは Esc・× で上書きになっていた）
 #[tauri::command]
-pub async fn ask_external_change(name: String, app: AppHandle) -> Result<bool, String> {
+pub async fn ask_external_change(
+    name: String,
+    app: AppHandle,
+) -> Result<confirm::ExternalChoice, String> {
     // async のコマンドはメインスレッドの外で動くので、画面を待ってもメインスレッドは止まらない
-    Ok(app
+    let result = app
         .dialog()
         .message(format!(
-            "「{name}」がほかのプログラムで変更されました。\n再読み込みすると、IDE で編集した内容は失われます。上書きすると、ほかのプログラムでの変更が失われます。"
+            "「{name}」がほかのプログラムで変更されました。\n再読み込みすると、IDE で編集した内容は失われます。上書きすると、ほかのプログラムでの変更が失われます。\nキャンセルすると、今は何もしません（保存もしません）。"
         ))
         .title("外部での変更")
         .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            "再読み込み".to_string(),
-            "上書き".to_string(),
-        ))
-        .blocking_show())
+        .buttons(confirm::external_change_buttons())
+        .blocking_show_with_result();
+    Ok(confirm::external_change_choice(&result))
 }
 
 // 保存できなかったファイルの変更を捨てるかを、macOS 標準の画面で聞く（Phase 10 作業 1。D-164）。
@@ -416,8 +418,9 @@ pub async fn ask_discard_changes(
     if paths.len() > 20 {
         list.push(format!("ほか {} 個", paths.len() - 20));
     }
-    // async のコマンドはメインスレッドの外で動くので、画面を待ってもメインスレッドは止まらない
-    Ok(app
+    // async のコマンドはメインスレッドの外で動くので、画面を待ってもメインスレッドは止まらない。
+    // 既定（Enter）は「変更を捨てない」、Esc・× は「キャンセル」。「変更を捨てる」を押したときだけ捨てる（小さな作業 2 の件 2）
+    let result = app
         .dialog()
         .message(format!(
             "次のファイルを保存できませんでした（ほかのプログラムで消された・書き込めないなど）。\n{}\n\n保存していない変更を捨てて{action}ますか？",
@@ -425,11 +428,9 @@ pub async fn ask_discard_changes(
         ))
         .title("保存できないファイル")
         .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            "変更を捨てる".to_string(),
-            "キャンセル".to_string(),
-        ))
-        .blocking_show())
+        .buttons(confirm::DISCARD.buttons())
+        .blocking_show_with_result();
+    Ok(confirm::DISCARD.accepted(&result))
 }
 
 // 作業領域の中のフォルダに、空のファイルを作る（workspace::create_file）。戻り値は作ったファイルの相対パス
@@ -492,18 +493,18 @@ pub async fn save_expected(
     let root = workspace.root()?;
     let name = path.rsplit('/').next().unwrap_or(&path).to_string();
     // async のコマンドはメインスレッドの外で動くので、確認の画面を待ってもメインスレッドは止まらない
+    // 既定（Enter）は「上書きしない」、Esc・× は「キャンセル」。「上書きする」を押したときだけ上書きする（小さな作業 2 の件 2）
     write_expected(&root, &path, &content, || {
-        app.dialog()
+        let result = app
+            .dialog()
             .message(format!(
                 "「{name}」を上書きしますか？\n今の内容は失われます（元に戻せません）。"
             ))
             .title("期待出力の上書き")
             .kind(MessageDialogKind::Warning)
-            .buttons(MessageDialogButtons::OkCancelCustom(
-                "上書きする".to_string(),
-                "キャンセル".to_string(),
-            ))
-            .blocking_show()
+            .buttons(confirm::OVERWRITE_EXPECTED.buttons())
+            .blocking_show_with_result();
+        confirm::OVERWRITE_EXPECTED.accepted(&result)
     })
 }
 
@@ -529,12 +530,12 @@ pub async fn delete_file(
     if folder {
         refuse_while_busy(&app)?;
     }
-    let (mut message, ok_label) = if link {
+    let (mut message, choice) = if link {
         (
             format!(
                 "リンク「{name}」を、ゴミ箱に移さずに消しますか？\n元に戻せません。リンクの先は残ります。"
             ),
-            "削除する",
+            confirm::DELETE_LINK,
         )
     } else if folder {
         // 中のファイルの数（D-157）。数えるのは 10,000 個まで
@@ -544,26 +545,24 @@ pub async fn delete_file(
         };
         (
             format!("「{name}」フォルダをゴミ箱に移しますか？\n中のファイル {count} も移ります。"),
-            "ゴミ箱に移す",
+            confirm::TRASH,
         )
     } else {
-        (format!("「{name}」をゴミ箱に移しますか？"), "ゴミ箱に移す")
+        (format!("「{name}」をゴミ箱に移しますか？"), confirm::TRASH)
     };
     if unsaved {
         message.push_str("\n保存されていない変更があります。削除すると、その変更は失われます。");
     }
-    // async のコマンドはメインスレッドの外で動くので、確認の画面を待ってもメインスレッドは止まらない
-    let confirmed = app
+    // async のコマンドはメインスレッドの外で動くので、確認の画面を待ってもメインスレッドは止まらない。
+    // 既定（Enter）は「削除しない」「ゴミ箱に移さない」、Esc・× は「キャンセル」。「する」側を押したときだけ（小さな作業 2 の件 2）
+    let result = app
         .dialog()
         .message(message)
         .title("ファイルの削除")
         .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            ok_label.to_string(),
-            "キャンセル".to_string(),
-        ))
-        .blocking_show();
-    if !confirmed {
+        .buttons(choice.buttons())
+        .blocking_show_with_result();
+    if !choice.accepted(&result) {
         return Ok(false);
     }
     trash_file(&root, &path)?;
@@ -820,20 +819,18 @@ pub async fn clear_history(
     if count == 0 {
         return Ok(false);
     }
-    // async のコマンドはメインスレッドの外で動くので、確認の画面を待ってもメインスレッドは止まらない
-    let confirmed = app
+    // async のコマンドはメインスレッドの外で動くので、確認の画面を待ってもメインスレッドは止まらない。
+    // 既定（Enter）は「消去しない」、Esc・× は「キャンセル」。「消去する」を押したときだけ消す（小さな作業 2 の件 2）
+    let result = app
         .dialog()
         .message(format!(
             "この作業領域の実行履歴（{count} 件）を消去しますか？\n元に戻せません。"
         ))
         .title("実行履歴の消去")
         .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            "消去する".to_string(),
-            "キャンセル".to_string(),
-        ))
-        .blocking_show();
-    if !confirmed {
+        .buttons(confirm::CLEAR_HISTORY.buttons())
+        .blocking_show_with_result();
+    if !confirm::CLEAR_HISTORY.accepted(&result) {
         return Ok(false);
     }
     history::clear_for(&dir, root)?;

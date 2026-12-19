@@ -1,6 +1,7 @@
 // 作業領域のコマンドの呼び出し（Rust 側は src-tauri/src/commands.rs）。
 // パスは作業領域のルートからの相対パス（区切りは `/`）。ルートは "" で表す
 import { invoke } from "@tauri-apps/api/core";
+import { readExternalChoice, type ExternalChoice } from "../editor/externalChange";
 
 export type DirEntry = {
   name: string;
@@ -60,9 +61,9 @@ export function fileStamps(paths: string[]): Promise<(Stamp | null)[]> {
   return invoke<(Stamp | null)[]>("file_stamps", { paths });
 }
 
-// 「再読み込み／上書き」を選ぶ画面を Rust 側で出す。再読み込みなら true
-export function askExternalChange(name: string): Promise<boolean> {
-  return invoke<boolean>("ask_external_change", { name });
+// 「再読み込み／上書き」を選ぶ画面を Rust 側で出す。Esc・× は「キャンセル」で何もしない（小さな作業 2 の件 2）
+export async function askExternalChange(name: string): Promise<ExternalChoice> {
+  return readExternalChoice(await invoke<unknown>("ask_external_change", { name }));
 }
 
 // 信頼していない作業領域を、信頼し直す（確認の画面は Rust 側が出す。Phase 10 作業 12。D-172）。信頼したら true

@@ -1,6 +1,7 @@
 mod atcoder_problems;
 mod commands;
 mod compare;
+mod confirm;
 mod cpp;
 mod cpp_bundle;
 mod debug;

@@ -686,15 +686,17 @@ pub fn choose_user(
 
 // ---- 過去問の表（Phase 24 作業 2。D-242・F8 の 6・7） ----
 
-// 表の種類（ABC・ARC・AGC と、Phase 36 の JOI。AWC〔元の版の D-255〕は入れていない。F22 の 1）
-pub const CATEGORIES: [&str; 4] = ["abc", "arc", "agc", "joi"];
+// 表の種類（ABC・ARC・AGC と、Phase 36 の JOI。小さな作業 2 の件 6 で AWC〔元の版の D-255〕を足した。F28）
+pub const CATEGORIES: [&str; 5] = ["abc", "arc", "agc", "awc", "joi"];
 
-// コンテスト ID の種類。6 文字で、abc・arc・agc と数字 3 桁のもの（F8 の 6）と、JOI の小分けに当たるもの（joi で始まるもの。Phase 36）
+// コンテスト ID の種類。種類の一覧にある 3 文字と数字 3 桁以上のもの（F8 の 6。小さな作業 2 の件 6 で、元の版の D-255 と同じく
+// 「数字 3 桁」から「3 桁以上」に広げた。AWC は awc と数字 4 桁）と、JOI の小分けに当たるもの（joi で始まるもの。Phase 36）。
+// 一覧にない 3 文字（ahc など）は、数字の桁によらず種類なし
 pub fn category_of(contest: &str) -> Option<&'static str> {
     if joi_kind(contest).is_some() {
         return Some("joi");
     }
-    if contest.len() != 6 || !contest.is_ascii() {
+    if contest.len() < 6 || !contest.is_ascii() {
         return None;
     }
     let (prefix, digits) = contest.split_at(3);
@@ -1855,18 +1857,86 @@ mod tests {
         assert_eq!(category_of("abc481"), Some("abc"));
         assert_eq!(category_of("arc180"), Some("arc"));
         assert_eq!(category_of("agc068"), Some("agc"));
+        // 小さな作業 2 の件 6（元の版の D-255。F28）：種類の 3 文字と数字 3 桁以上。
+        // 前は 6 文字だけを拾っていたので "abc1000"・"awc0001" は種類なしだった（前からあるテストの期待する値を変えた）
+        assert_eq!(category_of("abc1000"), Some("abc"));
+        assert_eq!(category_of("awc0001"), Some("awc"));
+        assert_eq!(category_of("awc0191"), Some("awc"));
+        // 種類の一覧にない 3 文字の ID は、数字の桁によらず種類なし（足す条件 a）
         for other in [
             "ahc040",
-            "abc1000",
+            "ahc1000",
             "abc48",
-            "awc0001",
+            "awc01",
+            "awc",
             "abc48a",
+            "awc0001a",
+            "abc12a3",
             "abs",
             "ABC481",
+            "AWC0001",
             "practice2",
         ] {
             assert_eq!(category_of(other), None, "{other}");
         }
+    }
+
+    // 小さな作業 2 の件 6（元の版の D-255。F28。S2-06）：AWC の表。新しい順、列は出す回にある記号すべて（O まで）、
+    // diff はなく、AC 状況はほかの表と同じ。ほかの種類の回は入らない
+    #[test]
+    fn builds_the_awc_table() {
+        assert!(CATEGORIES.contains(&"awc"));
+        let contests = vec![
+            Contest {
+                id: "awc9998".to_string(),
+                start_epoch_second: 100,
+            },
+            Contest {
+                id: "awc9999".to_string(),
+                start_epoch_second: 200,
+            },
+            Contest {
+                id: "abc999".to_string(),
+                start_epoch_second: 300,
+            },
+        ];
+        let pair = |contest: &str, index: char| ContestProblem {
+            contest_id: contest.to_string(),
+            problem_id: format!("{contest}_{}", index.to_ascii_lowercase()),
+            problem_index: index.to_string(),
+        };
+        let mut pairs: Vec<ContestProblem> = ('A'..='E').map(|c| pair("awc9998", c)).collect();
+        pairs.extend(('A'..='O').map(|c| pair("awc9999", c)));
+        pairs.push(pair("abc999", 'A'));
+        let models: Models = serde_json::from_str(MODELS).unwrap();
+        let statuses: BTreeMap<String, Status> = [
+            ("awc9999_o".to_string(), Status::Ac),
+            ("awc9998_a".to_string(), Status::Tried),
+        ]
+        .into_iter()
+        .collect();
+        let table = build_table("awc", &contests, &pairs, Some(&models), Some(&statuses));
+        let columns: Vec<String> = ('A'..='O').map(|c| c.to_string()).collect();
+        assert_eq!(table.columns, columns);
+        let rows: Vec<&str> = table.rows.iter().map(|row| row.contest.as_str()).collect();
+        assert_eq!(rows, vec!["awc9999", "awc9998"]);
+        assert_eq!(table.rows[1].cells[5], None);
+        assert!(
+            table
+                .rows
+                .iter()
+                .flat_map(|row| row.cells.iter().flatten())
+                .all(|cell| cell.difficulty.is_none())
+        );
+        assert_eq!(
+            table.rows[0].cells[14].as_ref().unwrap().problem,
+            "awc9999_o"
+        );
+        assert_eq!(table.problem_count, 20);
+        assert_eq!(table.ac_count, 1);
+        // ABC の表には AWC の回は入らない
+        let abc = build_table("abc", &contests, &pairs, Some(&models), Some(&statuses));
+        assert_eq!(abc.rows.len(), 1);
     }
 
     // AC36-02 と F22 の 2：コンテスト ID の形から JOI の小分けを決める（ID は形をまねたもの）

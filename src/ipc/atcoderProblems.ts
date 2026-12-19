@@ -18,8 +18,8 @@ export function problemDifficulties(problems: string[]): Promise<DifficultiesVie
 
 // ---- 過去問の表（Phase 24 作業 2。src-tauri/src/atcoder_problems.rs の PastView） ----
 
-// 表の種類（Phase 36 で JOI を足した。AWC〔元の版の D-255〕は入れていない。F22 の 1）
-export type PastCategory = "abc" | "arc" | "agc" | "joi";
+// 表の種類（Phase 36 で JOI、小さな作業 2 の件 6 で AWC〔元の版の D-255〕を足した。F28）
+export type PastCategory = "abc" | "arc" | "agc" | "awc" | "joi";
 
 // JOI の小分け（Phase 36。元の版の D-260。Rust の JoiKind）。yo1 一次予選・yo 予選／二次予選・ho 本選・sc 春合宿・open JOI Open・joig JOIG・other その他
 export type JoiKind = "yo1" | "yo" | "ho" | "sc" | "open" | "joig" | "other";

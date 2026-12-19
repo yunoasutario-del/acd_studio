@@ -8,11 +8,12 @@ import { difficultyLabel, EXPERIMENTAL_TIP } from "./difficulty.ts";
 import { userSourceLabel } from "./pastUser.ts";
 import { memoTip } from "../sidebar/memo.ts";
 
-// 表の種類（Phase 24 は ABC・ARC・AGC。Phase 36 で JOI を足した。AWC〔元の版の D-255〕は入れていない。F22 の 1）
+// 表の種類（Phase 24 は ABC・ARC・AGC。Phase 36 で JOI、小さな作業 2 の件 6 で AWC〔元の版の D-255〕を足した。F28）
 export const PAST_CATEGORIES = [
   { value: "abc", label: "ABC" },
   { value: "arc", label: "ARC" },
   { value: "agc", label: "AGC" },
+  { value: "awc", label: "AWC" },
   { value: "joi", label: "JOI" },
 ] as const;
 

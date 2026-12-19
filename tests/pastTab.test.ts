@@ -25,6 +25,14 @@ test("ますは diff（なければ —）、AC は緑・提出ありは黄、�
   assert.equal(cellTitle(none, false), "abc999_h\ndiff なし");
 });
 
+// 小さな作業 2 の件 6（元の版の D-255。S2-06）：AWC のますは diff がないので「—」（切り替えの並びは tests/pastJoi.test.ts）
+test("AWC のますは「—」と AC 状況", () => {
+  const awc = { problem: "awc9999_a", difficulty: null, status: "ac" as const, index: "A" };
+  assert.equal(cellText(awc, "awc"), "—");
+  assert.equal(cellClass(awc), "past-ac");
+  assert.equal(cellTitle(awc, true, undefined, undefined, "awc"), "awc9999_a\ndiff なし\nAC（自力・解説の記録なし）");
+});
+
 test("表の上の数と、使った ID の出どころ（ID は出さない）", () => {
   const view: PastView = {
     category: "abc",

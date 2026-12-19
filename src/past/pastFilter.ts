@@ -53,13 +53,14 @@ export function statusDisabled(status: StatusFilter, showStatus: boolean): boole
   return !showStatus && needsStatus(status);
 }
 
-// diff のある表か（JOI の表は diff の代わりに問題の記号を出すので、diff の絞り込みは使わない。AC40-04）
+// diff のある表か（JOI の表は diff の代わりに問題の記号を出し、AWC の表は AtCoder Problems に diff がないので、
+// diff の絞り込みは使わない。AC40-04。AWC は小さな作業 2 の件 6）
 export function tableHasDifficulty(category: string): boolean {
-  return category !== "joi";
+  return category !== "joi" && category !== "awc";
 }
 
-// 今の表のこと（diff があるか・AC 状況を出しているか）
-export type FilterTable = { hasDifficulty: boolean; showStatus: boolean };
+// 今の表のこと（diff があるか・AC 状況を出しているか・表の名前〔diff がない表の知らせに使う。小さな作業 2 の件 6〕）
+export type FilterTable = { hasDifficulty: boolean; showStatus: boolean; name?: string };
 
 // 今の表で使う絞り込み
 export type ResolvedFilter = {
@@ -92,7 +93,7 @@ export function resolveFilter(filter: PastFilter, table: FilterTable): ResolvedF
   const high = readBound(filter.max);
   if (!table.hasDifficulty) {
     if (low !== null || high !== null) {
-      notices.push("JOI の表には diff がないので、diff では絞り込んでいません");
+      notices.push(`${table.name ? `${table.name} の表` : "この表"}には diff がないので、diff では絞り込んでいません`);
     }
   } else {
     const lowBad = low === "unreadable";

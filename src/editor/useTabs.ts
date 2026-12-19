@@ -9,6 +9,7 @@ import {
   writeFile,
   type Stamp,
 } from "../ipc/workspace";
+import type { ExternalChoice } from "./externalChange";
 import { isCppPath, isPythonPath } from "./language";
 import { createEditorState } from "./Editor";
 import { fromFileContent, toFileContent, type TextFormat } from "./fileText";
@@ -54,7 +55,7 @@ export function useTabs(onError: (message: string) => void) {
   // 画面を出すとウィンドウのフォーカスが外れて戻るので、その間は確かめ直さない
   const checking = useRef(false);
 
-  async function ask(name: string): Promise<boolean> {
+  async function ask(name: string): Promise<ExternalChoice> {
     const wasChecking = checking.current;
     checking.current = true;
     try {
@@ -176,12 +177,17 @@ export function useTabs(onError: (message: string) => void) {
       force ? null : tab.stamp,
     );
     if (result.kind === "conflict") {
-      // 外部で変更されていた。未保存の編集があるので、再読み込みか上書きかを選んでもらう（D-038）
-      if (await ask(baseName(path))) {
+      // 外部で変更されていた。未保存の編集があるので、再読み込みか上書きかを選んでもらう（D-038）。
+      // キャンセル（Esc・×）なら保存しない（タブは未保存のまま。保存できなかった扱い。小さな作業 2 の件 2）
+      const choice = await ask(baseName(path));
+      if (choice === "reload") {
         await reload(path);
         return true;
       }
-      return writeOnce(path, true);
+      if (choice === "overwrite") {
+        return writeOnce(path, true);
+      }
+      return false;
     }
     // 保存している間に編集があれば、未保存の印を残す
     patch(path, { stamp: result.stamp, dirty: states.current.get(path)?.doc !== savedDoc });
@@ -318,11 +324,15 @@ export function useTabs(onError: (message: string) => void) {
           if (!find(tab.path)?.dirty) {
             // 未保存の編集がなければ、黙って読み直す
             await reload(tab.path);
-          } else if (await ask(baseName(tab.path))) {
-            await reload(tab.path);
           } else {
-            clearTimer(tab.path);
-            await writeOnce(tab.path, true);
+            // キャンセル（Esc・×）なら何もしない（次に確かめるときに、また聞く。小さな作業 2 の件 2）
+            const choice = await ask(baseName(tab.path));
+            if (choice === "reload") {
+              await reload(tab.path);
+            } else if (choice === "overwrite") {
+              clearTimer(tab.path);
+              await writeOnce(tab.path, true);
+            }
           }
         }
       }
