@@ -74,6 +74,7 @@ import {
 } from "./editor/breakpoints";
 import FileTree from "./sidebar/FileTree";
 import ContestCreator from "./sidebar/ContestCreator";
+import { useContestReservation } from "./sidebar/useContestReservation";
 import SearchView from "./sidebar/SearchView";
 import { importVscodeSnippets, openSnippetsFile, reloadSnippets, snippetsFile } from "./ipc/snippets";
 import type { SnippetsViews } from "./settings/SettingsDialog";
@@ -141,6 +142,7 @@ import { clearHistory, loadHistory, type HistoryEntry } from "./ipc/history";
 import { startDebug, type FrameView, type StepAction } from "./ipc/debug";
 import RunButtons from "./panels/RunButtons";
 import ContestClock from "./panels/ContestClock";
+import ReservationBadge from "./panels/ReservationBadge";
 import { clockContest } from "./panels/contestClockView";
 import {
   caseRunBlock,
@@ -1395,6 +1397,15 @@ function App() {
     }
   }
 
+  // 「コンテストを作る」の予約（Windows 版の Phase 41）。App が持つので、段を閉じても・フォルダの段が作り直されても続く。
+  // 作り終えた・作れなかったら、段を開いて結果を出す。別のフォルダを開いたら取り消して知らせる
+  const reservation = useContestReservation({
+    onCreated: handlePackagesCreated,
+    onFinished: () => setContestOpen(true),
+    onNotice: showError,
+    workspaceSeq,
+  });
+
   function toggleSidebar() {
     setSidebar((current) => ({ ...current, visible: !current.visible }));
   }
@@ -1975,6 +1986,9 @@ function App() {
                 initialContest={currentProblem?.contest ?? ""}
                 onCreated={handlePackagesCreated}
                 onClose={() => setContestOpen(false)}
+                reservation={reservation.active}
+                reservationResult={reservation.result}
+                onReserve={reservation.reserve}
               />
             }
           />
@@ -2100,7 +2114,14 @@ function App() {
           }}
           onSubmit={() => void handleSubmit()}
         />
-        <ContestClock contest={clockContest(currentProblem?.contest ?? null, listedContest)} />
+        <div className="toolbar-end">
+          <ReservationBadge
+            reservation={reservation.active}
+            onCancel={reservation.cancel}
+            onStop={reservation.stop}
+          />
+          <ContestClock contest={clockContest(currentProblem?.contest ?? null, listedContest)} />
+        </div>
         </PaneBoundary>
       </div>
 

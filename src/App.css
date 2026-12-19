@@ -1736,6 +1736,34 @@ button.breadcrumb:focus-visible {
   white-space: nowrap;
 }
 
+/* ツールバーの右端（予約と残り時間。Phase 41） */
+.toolbar-end {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.reservation-badge {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-left: 12px;
+  color: var(--fg-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.reservation-badge-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.contest-creator-reserve {
+  margin-top: 4px;
+}
+
 .contest-clock.warn {
   color: var(--lens-warning);
   font-weight: 600;

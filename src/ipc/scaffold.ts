@@ -87,6 +87,44 @@ export function stopScaffold(): Promise<void> {
   return invoke<void>("stop_scaffold");
 }
 
+// ---- 「コンテストを作る」の予約（Windows 版の Phase 41。docs/windows-features-plan.md 25 章。Rust 側は src-tauri/src/reserve.rs） ----
+
+// 予約（1 つだけ。アプリの中だけに持つ）。start は開始の時刻（UNIX 時間の秒）
+export type Reservation = { generation: number; contest: string; start: number };
+
+// 予約の経過。作り始めたあとの問題ごとの経過は ScaffoldEvent
+export type ReserveEvent =
+  | { type: "due"; late: number }
+  | { type: "busy" }
+  | { type: "listing"; attempt: number }
+  | { type: "retrying"; attempt: number; of: number; wait: number; error: string };
+
+// 予約の結果。取り消したら cancelled。late は、開始の 1 秒後から何秒過ぎて作り始めたか
+export type ReserveOutcome = { cancelled: boolean; late: number; created: ContestCreated | null };
+
+// 予約する（すぐ返る）。開始の時刻は、先に contestPeriod で読んで覚えたもの。もう予約があるときなどは断る（エラー）
+export function reserveContest(contest: string): Promise<Reservation> {
+  return invoke<Reservation>("reserve_contest", { contest });
+}
+
+// 予約を進める。開始の 1 秒後まで待って作る。終わるまで（取り消したら、そこで）返らない
+export function runReservedContest(
+  generation: number,
+  onProgress: (event: ReserveEvent) => void,
+  onEvent: (event: ScaffoldEvent) => void,
+): Promise<ReserveOutcome> {
+  const progress = new Channel<ReserveEvent>();
+  progress.onmessage = onProgress;
+  const channel = new Channel<ScaffoldEvent>();
+  channel.onmessage = onEvent;
+  return invoke<ReserveOutcome>("run_reserved_contest", { generation, onProgress: progress, onEvent: channel });
+}
+
+// 予約を取り消す（作り始めたあとは stopScaffold）
+export function cancelReservation(): Promise<void> {
+  return invoke<void>("cancel_reservation");
+}
+
 // 作ったパッケージで開くファイル（Rust は src/main.rs、C++ は main.cpp、Python は main.py）
 export function mainFile(result: PackageResult): string {
   return result.main;
