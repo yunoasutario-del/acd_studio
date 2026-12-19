@@ -21,8 +21,9 @@ use dom_query::Document;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
+use crate::confirm;
 use crate::cpp;
 use crate::cpp_bundle;
 use crate::history;
@@ -2227,15 +2228,15 @@ pub fn submit<R: Runtime>(
             if skip_dialog.is_some() {
                 return true;
             }
-            app.dialog()
+            // 既定（Enter）は「提出しない」、Esc・× は「キャンセル」。「提出する」を押したときだけ送る（小さな作業 2 の件 1。F28）
+            let result = app
+                .dialog()
                 .message(confirmation.message())
                 .title("AtCoder に提出しますか")
                 .kind(MessageDialogKind::Warning)
-                .buttons(MessageDialogButtons::OkCancelCustom(
-                    "提出する".to_string(),
-                    "キャンセル".to_string(),
-                ))
-                .blocking_show()
+                .buttons(confirm::SUBMIT.buttons())
+                .blocking_show_with_result();
+            confirm::SUBMIT.accepted(&result)
         },
         |user| {
             if user.is_some() && user != sessions.user() {
