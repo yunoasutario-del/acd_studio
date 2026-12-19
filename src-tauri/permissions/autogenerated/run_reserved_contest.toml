@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-run-reserved-contest"
+description = "Enables the run_reserved_contest command without any pre-configured scope."
+commands.allow = ["run_reserved_contest"]
+
+[[permission]]
+identifier = "deny-run-reserved-contest"
+description = "Denies the run_reserved_contest command without any pre-configured scope."
+commands.deny = ["run_reserved_contest"]
