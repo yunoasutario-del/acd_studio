@@ -4,6 +4,7 @@
 // ますは diff（AtCoder のレートの色）。AC は緑（「解説」と記録した AC は紫。Phase 33）、提出したが AC していないものは黄。ますを押すと、その問題を問題文の欄に出す。
 // 読むのは、タブを開いたとき・表の種類を替えたとき（Rust 側が 24 時間・1 分を見て、読まずに保存を使うこともある）と「更新」だけ。
 // 「JOI」（Phase 36。元の版の D-260）では、表の上に小分けの切り替えを出し、列は「1・2・3 …」、ますは問題の記号。小分けを替えたときも読む（F22 の 6）
+// 表の上の絞り込み（Phase 40。元の版の D-264。F27）：状況と diff の範囲に合わないますを薄くし（押せるまま）、合うますのない回を隠す。判定は pastFilter.ts
 import { useEffect, useRef, useState } from "react";
 import type { ProblemId } from "../ipc/problem";
 import { pastProblems, type JoiKind, type PastCategory, type PastView } from "../ipc/atcoderProblems";
@@ -15,6 +16,19 @@ import RetryList from "./RetryList";
 import EditorialList from "./EditorialList";
 import type { EditorialSort } from "./editorialRows";
 import { memoOf } from "../sidebar/memo";
+import {
+  canClear,
+  filterCountText,
+  filterRows,
+  NO_MATCH_TEXT,
+  PAST_FILTER_DEFAULT,
+  resolveFilter,
+  STATUS_FILTERS,
+  statusDisabled,
+  tableHasDifficulty,
+  type PastFilter,
+  type StatusFilter,
+} from "./pastFilter";
 
 type Props = {
   // 「JOI」で選んだ小分け（state.json の pastJoi。App.tsx が持つ。知らない値・null は一次予選）
@@ -32,12 +46,26 @@ type Props = {
   // 「解説 AC」の一覧の並べ方（Phase 37。App.tsx が持つ。アプリを開いている間は残る。F23 の 9）
   editorialSort: EditorialSort;
   onEditorialSort: (sort: EditorialSort) => void;
+  // 表の絞り込み（Phase 40。App.tsx が持つ。アプリを開いている間だけ残る。F27 の 4）
+  filter: PastFilter;
+  onFilter: (filter: PastFilter) => void;
 };
 
 // 表の代わりに出している一覧（「解き直し」は Phase 34、「解説 AC」は Phase 37。どちらも覚えない）
 type PastList = "retry" | "editorial" | null;
 
-function PastProblems({ pastJoi, onPastJoi, onSelectProblem, marks, marksBusy, onRetry, editorialSort, onEditorialSort }: Props) {
+function PastProblems({
+  pastJoi,
+  onPastJoi,
+  onSelectProblem,
+  marks,
+  marksBusy,
+  onRetry,
+  editorialSort,
+  onEditorialSort,
+  filter,
+  onFilter,
+}: Props) {
   const [category, setCategory] = useState<PastCategory>("abc");
   // 「解き直し」「解説 AC」の一覧を出しているか（表の種類の切り替えの右に置く。覚えない）
   const [list, setList] = useState<PastList>(null);
@@ -79,6 +107,62 @@ function PastProblems({ pastJoi, onPastJoi, onSelectProblem, marks, marksBusy, o
 
   const shown = view && viewKey === key && view.category === category ? view : null;
   const showStatus = shown !== null && shown.userSource !== "none";
+  // 絞り込み（Phase 40）。JOI の表は diff の欄を押せなくするだけで、入れた文字は消さない（足す条件 c）。
+  // 表を読んでいる間は、AC 状況が要る状況も押せるままにする（表が届いてから決める）
+  const hasDifficulty = tableHasDifficulty(category);
+  const resolved = shown ? resolveFilter(filter, { hasDifficulty, showStatus }) : null;
+  const filtered = shown && resolved ? filterRows(shown, marks, resolved) : null;
+  const statusUsable = shown === null || showStatus;
+  const filterBar = (
+    <div className="past-filter">
+      <label className="past-filter-item">
+        状況
+        <select
+          className="past-filter-input"
+          value={filter.status}
+          onChange={(event) => onFilter({ ...filter, status: event.target.value as StatusFilter })}
+        >
+          {STATUS_FILTERS.map(({ value, label }) => (
+            <option key={value} value={value} disabled={statusDisabled(value, statusUsable)}>
+              {label}
+            </option>
+          ))}
+        </select>
+      </label>
+      <span className="past-filter-item">
+        diff
+        <input
+          type="text"
+          inputMode="numeric"
+          className="past-filter-input past-filter-diff"
+          aria-label="diff の下限"
+          placeholder="下限"
+          value={filter.min}
+          disabled={!hasDifficulty}
+          onChange={(event) => onFilter({ ...filter, min: event.target.value })}
+        />
+        〜
+        <input
+          type="text"
+          inputMode="numeric"
+          className="past-filter-input past-filter-diff"
+          aria-label="diff の上限"
+          placeholder="上限"
+          value={filter.max}
+          disabled={!hasDifficulty}
+          onChange={(event) => onFilter({ ...filter, max: event.target.value })}
+        />
+      </span>
+      <button
+        type="button"
+        className="past-refresh past-filter-clear"
+        disabled={!canClear(filter)}
+        onClick={() => onFilter(PAST_FILTER_DEFAULT)}
+      >
+        解除
+      </button>
+    </div>
+  );
   // JOI の小分けの切り替え。押されて見えるのは、Rust 側が作った小分け（「その他」の回がなければ一次予選）
   const joiShown = shown?.joiKind ?? joi;
   const joiTabs = category === "joi" && (
@@ -161,9 +245,16 @@ function PastProblems({ pastJoi, onPastJoi, onSelectProblem, marks, marksBusy, o
           更新
         </button>
         {shown && <span className="past-count">{countText(shown, marks)}</span>}
+        {resolved?.active && filtered && <span className="past-count">{filterCountText(resolved, filtered.count)}</span>}
         <span className="past-meta">{loading ? "読んでいます…" : shown ? sourceText(shown) : ""}</span>
       </div>
       {joiTabs}
+      {filterBar}
+      {resolved?.notices.map((notice) => (
+        <p key={notice} className="past-note past-filter-note" role="status">
+          {notice}
+        </p>
+      ))}
       {error && (
         <p className="past-error" role="alert">
           {error}
@@ -177,7 +268,8 @@ function PastProblems({ pastJoi, onPastJoi, onSelectProblem, marks, marksBusy, o
       <p className="past-note">
         データは AtCoder Problems（kenkoooo.com。非公式のサービス）から読みます。新しい提出が反映されるまで、5 分ほどかかります。
       </p>
-      {shown && shown.rows.length > 0 && (
+      {shown && filtered && shown.rows.length > 0 && filtered.rows.length === 0 && <p className="past-note">{NO_MATCH_TEXT}</p>}
+      {shown && filtered && filtered.rows.length > 0 && (
         <div className="past-table-wrap">
           <table className="past-table">
             <thead>
@@ -189,7 +281,7 @@ function PastProblems({ pastJoi, onPastJoi, onSelectProblem, marks, marksBusy, o
               </tr>
             </thead>
             <tbody>
-              {shown.rows.map((row) => (
+              {filtered.rows.map(({ row, matches }) => (
                 <tr key={row.contest}>
                   <th className="past-contest" scope="row">
                     {row.contest}
@@ -198,7 +290,9 @@ function PastProblems({ pastJoi, onPastJoi, onSelectProblem, marks, marksBusy, o
                     cell ? (
                       <td
                         key={shown.columns[index]}
-                        className={`past-cell ${cellClass(cell, markOf(marks, cell.problem), retryOf(marks, cell.problem))}`}
+                        className={`past-cell ${cellClass(cell, markOf(marks, cell.problem), retryOf(marks, cell.problem))}${
+                          matches[index] ? "" : " past-dim"
+                        }`}
                       >
                         <button
                           type="button"

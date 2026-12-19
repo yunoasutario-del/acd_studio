@@ -101,6 +101,7 @@ import { problemMarks, setProblemMark, setProblemMemo, setProblemRetry, type Mar
 import { markOf, nextMark, retryOf } from "./past/pastTab";
 import { localDate } from "./past/retryRows";
 import { EDITORIAL_SORT_DEFAULT, type EditorialSort } from "./past/editorialRows";
+import { PAST_FILTER_DEFAULT, type PastFilter } from "./past/pastFilter";
 import { askRestartPackage, restartPackage } from "./ipc/scaffold";
 import { localStamp, mainPath, restartBlocked, restartNotice } from "./panels/restart";
 import { randomBlocked } from "./panels/randomPrograms";
@@ -383,6 +384,9 @@ function App() {
   const [pastJoi, setPastJoi] = useState<string | null>(null);
   // 「過去問」の「解説 AC」の一覧の並べ方（Phase 37。元の版の D-261）。アプリを開いている間だけ残す（state.json には書かない。F23 の 9）
   const [editorialSort, setEditorialSort] = useState<EditorialSort>(EDITORIAL_SORT_DEFAULT);
+  // 「過去問」の表の絞り込み（Phase 40。元の版の D-264）。表の種類によらず 1 つで、アプリを開いている間だけ残す
+  // （過去問のタブを閉じて開き直しても残る。state.json・settings.json には書かない。F27 の 4）
+  const [pastFilter, setPastFilter] = useState<PastFilter>(PAST_FILTER_DEFAULT);
   // 設定2の待っている保存を済ませる（SettingsEditor が入れる。Phase 26 の足す条件 c）
   const settingsFlushRef = useRef<(() => Promise<void>) | null>(null);
   // 言語ごとの、今読めているスニペットと、ファイルを読めなかったときの理由（設定の画面の「スニペット」に出す。D-187・D-213）
@@ -2156,6 +2160,8 @@ function App() {
                   onRetry={(problem) => void handleRetry(problem)}
                   editorialSort={editorialSort}
                   onEditorialSort={setEditorialSort}
+                  filter={pastFilter}
+                  onFilter={setPastFilter}
                 />
               </PaneBoundary>
             </div>

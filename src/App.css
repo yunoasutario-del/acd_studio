@@ -3047,6 +3047,45 @@ body.hide-breadcrumbs .breadcrumbs {
   pointer-events: none;
 }
 
+/* 過去問の表の絞り込み（Phase 40。元の版の D-264。F27 の 5）：表の種類の切り替えの下の行。合わないますは薄く（押せるまま） */
+.past-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  font-size: 12px;
+}
+
+.past-filter-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.past-filter-input {
+  padding: 1px 4px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-base);
+  color: var(--fg-default);
+  font: inherit;
+  font-size: 12px;
+}
+
+.past-filter-diff {
+  width: 64px;
+}
+
+.past-filter-input:disabled,
+.past-filter-clear:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.past-cell.past-dim {
+  opacity: 0.3;
+}
+
 /* 「解き直し」の一覧（Phase 34） */
 .retry-table td {
   padding: 2px 8px;
