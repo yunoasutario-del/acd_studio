@@ -58,6 +58,22 @@ pub fn start_message(contest: &str, name: &str) -> Message {
     }
 }
 
+// 予約したコンテストを作り終えたときの知らせ（Phase 41。docs/windows-features-plan.md 25 章の決めたこと 6）
+pub fn reserve_done_message(contest: &str, made: usize, total: usize) -> Message {
+    Message {
+        title: format!("{contest} の問題を作りました（{made} 問）"),
+        body: format!("予約していたコンテストです：{total} 問のうち {made} 問を作りました"),
+    }
+}
+
+// 予約したコンテストを作れなかったときの知らせ
+pub fn reserve_failed_message(contest: &str, error: &str) -> Message {
+    Message {
+        title: format!("{contest} の問題を作れませんでした"),
+        body: error.to_string(),
+    }
+}
+
 // 始まってからこの秒数より後に気づいたとき（PC が眠っていたなど）は、開始の通知を出さない
 pub const LATE_SECONDS: i64 = 60;
 
@@ -457,6 +473,17 @@ mod tests {
         assert!(message.body.contains("abc999"), "{}", message.body);
         // 名前が分からなければ ID を使う
         assert_eq!(start_message("abc999", "").title, "abc999 が始まりました");
+    }
+
+    // Phase 41：予約で作り終えた・作れなかったときの知らせ
+    #[test]
+    fn writes_the_reserve_messages() {
+        let done = reserve_done_message("abc999", 6, 7);
+        assert_eq!(done.title, "abc999 の問題を作りました（6 問）");
+        assert!(done.body.contains("7 問のうち 6 問"), "{}", done.body);
+        let failed = reserve_failed_message("abc999", "偽の理由");
+        assert_eq!(failed.title, "abc999 の問題を作れませんでした");
+        assert_eq!(failed.body, "偽の理由");
     }
 
     // AC22-11：開始まで時計だけを見て待つ。60 秒より遅れて気づいたら出さない。見るのをやめたら止まる

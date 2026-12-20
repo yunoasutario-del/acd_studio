@@ -23,6 +23,7 @@ mod process;
 mod python;
 mod python_bundle;
 mod random;
+mod reserve;
 mod run;
 mod rust_bundle;
 mod rust_check;
@@ -109,6 +110,7 @@ pub fn run() {
         .manage(submit::TopCache::default())
         .manage(notify::StartWatch::default())
         .manage(scaffold::ScaffoldControl::default())
+        .manage(reserve::ReserveControl::default())
         .manage(commands::SettingsStamp::default())
         .manage(search::SearchControl::default())
         .manage(commands::SnippetsStamp::default())
@@ -244,6 +246,9 @@ pub fn run() {
             commands::create_random_programs,
             commands::create_contest_packages,
             commands::stop_scaffold,
+            commands::reserve_contest,
+            commands::run_reserved_contest,
+            commands::cancel_reservation,
             commands::problem_choice,
             commands::package_problem,
             commands::set_problem_choice,

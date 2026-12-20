@@ -47,6 +47,12 @@ function jst(seconds: number): { date: string; time: string } {
   };
 }
 
+// 開始の日時（日本時間。例：2026-10-26 21:00）。予約の段の文に使う（Phase 41）
+export function formatStart(seconds: number): string {
+  const at = jst(seconds);
+  return `${at.date} ${at.time}`;
+}
+
 // マウスを乗せたときの開催期間（日本時間。PC のタイムゾーンに依らない）。例：2026-10-26 21:00〜22:40
 export function formatPeriod(start: number, end: number): string {
   const from = jst(start);
