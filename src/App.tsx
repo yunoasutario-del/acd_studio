@@ -4,18 +4,26 @@ import "./App.css";
 import Splitter from "./layout/Splitter";
 import {
   ACTIVITYBAR_WIDTH,
-  BOTTOM_PANEL_RATIO,
-  BOTTOM_RIGHT_PANEL_RATIO,
   CENTER_MIN,
-  PANEL_MIN_HEIGHT,
-  RIGHT_COLUMN_MIN,
-  RIGHT_COLUMN_WIDTH,
   SIDEBAR_MIN,
   SIDEBAR_WIDTH,
+  SPLITTERS_WIDTH,
   clamp,
-  fitColumns,
   shouldCollapse,
 } from "./layout/sizes";
+import {
+  type SplitterId,
+  type WorkArea,
+  dragWorkArea,
+  fitWorkArea,
+  initialWorkArea,
+  openBottomPanel,
+  openBottomRight,
+  restoreWorkArea,
+  toStyle,
+  toWorkAreaLayout,
+  workAreaLayout,
+} from "./layout/workArea";
 import { findCommand, setKeyBindings } from "./keybindings";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -355,22 +363,6 @@ function SidebarIcon({ view }: { view: SidebarView }) {
 function sidebarViewOf(value: string): SidebarView {
   return SIDEBAR_VIEWS.find((item) => item.view === value)?.view ?? "files";
 }
-// 上下に分けた列の下側のペイン（下部パネル・右下パネル）の状態。ratio は列の高さに対する割合
-type PanelState = { ratio: number; visible: boolean };
-
-// 境界線の位置から、下側のペインの高さを決める。下限の半分より小さければ折りたたむ
-function panelFromDrag(column: HTMLElement, clientY: number): PanelState | null {
-  const rect = column.getBoundingClientRect();
-  if (rect.height <= 0) {
-    return null;
-  }
-  const height = rect.bottom - clientY;
-  if (shouldCollapse(height, PANEL_MIN_HEIGHT)) {
-    return null;
-  }
-  const clamped = clamp(height, PANEL_MIN_HEIGHT, rect.height - PANEL_MIN_HEIGHT);
-  return { ratio: clamped / rect.height, visible: true };
-}
 
 function App() {
   const [sidebar, setSidebar] = useState<ColumnState>({
@@ -399,21 +391,13 @@ function App() {
   });
   // 「検索」を出すように頼んだ回数と、そのときエディタで選んでいた文字（Phase 12 作業 2。D-183）
   const [searchRequest, setSearchRequest] = useState<{ seq: number; text: string | null }>({ seq: 0, text: null });
-  const [rightColumn, setRightColumn] = useState<ColumnState>({
-    width: RIGHT_COLUMN_WIDTH,
-    visible: true,
-  });
-  const [bottomPanel, setBottomPanel] = useState<PanelState>({
-    ratio: BOTTOM_PANEL_RATIO,
-    visible: true,
-  });
-  const [bottomRightPanel, setBottomRightPanel] = useState<PanelState>({
-    ratio: BOTTOM_RIGHT_PANEL_RATIO,
-    visible: true,
-  });
-
-  const centerColumnRef = useRef<HTMLDivElement>(null);
-  const rightColumnRef = useRef<HTMLDivElement>(null);
+  // エディタ・問題文・下部パネル・右下のパネルの並べ方（小さな作業 3。F32）。計算は layout/workArea.ts
+  const [workArea, setWorkArea] = useState<WorkArea>(initialWorkArea);
+  const workAreaRef = useRef<HTMLDivElement>(null);
+  // つかんでいる境目と、つかんだときの形（ドラッグの間は、いつもこの形から計算する）
+  const [heldSplitter, setHeldSplitter] = useState<SplitterId | null>(null);
+  const dragStartRef = useRef<WorkArea | null>(null);
+  const sidebarDragStartRef = useRef<ColumnState | null>(null);
 
   // 作業領域とファイル（作業 4）、タブ（作業 4b）
   const [workspaceName, setWorkspaceName] = useState<string | null>(null);
@@ -846,7 +830,7 @@ function App() {
     }
     // デバッグを始めると、デバッグコンソールを前に出す（D-146 2.8）
     setPanelTab(test ? "results" : kind === "debug" ? "debugConsole" : "log");
-    setBottomPanel((current) => ({ ...current, visible: true }));
+    changeWorkArea(openBottomPanel);
     const onEvent = (event: RunEvent) => {
       if (event.type === "log") {
         setRunLog((log) => appendLog(log ?? [], event.kind, event.text));
@@ -924,11 +908,10 @@ function App() {
     }
   }
 
-  // 「提出結果」を出す（右列・右下パネルを閉じていれば開く。D-182）。「追跡」のタブを出していても「提出結果」にする
+  // 「提出結果」を出す（右下パネルを閉じていれば開く。問題文は開かない。D-182・F32 の 6）。「追跡」のタブを出していても「提出結果」にする
   // （Phase 31。AC31-07。提出したとき・送らなかったときの両方。決めたこと 7）
   function showSubmissions() {
-    setRightColumn((current) => ({ ...current, visible: true }));
-    setBottomRightPanel((current) => ({ ...current, visible: true }));
+    changeWorkArea(openBottomRight);
     setBottomTab(tabOnShowSubmissions);
   }
 
@@ -1299,9 +1282,7 @@ function App() {
           setSidebarView(sidebarViewOf(l.sidebarView));
           setCenterTabs(restoreCenterTabs(l));
           setPastJoi(restorePastJoi(l));
-          setRightColumn({ width: l.rightWidth, visible: l.rightVisible });
-          setBottomPanel({ ratio: l.bottomRatio, visible: l.bottomVisible });
-          setBottomRightPanel({ ratio: l.bottomRightRatio, visible: l.bottomRightVisible });
+          setWorkArea(restoreWorkArea(l));
         }
         if (startup.workspaceName) {
           setWorkspaceName(startup.workspaceName);
@@ -1763,12 +1744,7 @@ function App() {
       {
         sidebarWidth: sidebar.width,
         sidebarVisible: sidebar.visible,
-        rightWidth: rightColumn.width,
-        rightVisible: rightColumn.visible,
-        bottomRatio: bottomPanel.ratio,
-        bottomVisible: bottomPanel.visible,
-        bottomRightRatio: bottomRightPanel.ratio,
-        bottomRightVisible: bottomRightPanel.visible,
+        ...toWorkAreaLayout(workArea),
         sidebarView,
         // 過去問・設定のタブ（Phase 24・26）
         ...toLayout(centerTabs),
@@ -1795,7 +1771,7 @@ function App() {
     }, 500);
     return () => clearTimeout(timer);
     // persistState は上の値だけを使う
-  }, [restored, sidebar, sidebarView, centerTabs, pastJoi, rightColumn, bottomPanel, bottomRightPanel, tabPaths, tabs.activePath, workspaceName]);
+  }, [restored, sidebar, sidebarView, centerTabs, pastJoi, workArea, tabPaths, tabs.activePath, workspaceName]);
 
   // 過去問・設定のタブ（Phase 24・26）：ファイルのタブが替わった（ファイルを開いた・閉じた）・エラーの場所へ移るときは、
   // ファイルのタブを手前にする。起動したときに戻したタブ（restored と同じ描画で替わる）では替えない
@@ -1864,14 +1840,15 @@ function App() {
     };
   }, []);
 
-  // ウィンドウの幅に合わせて、ファイル一覧・右列を細くする（D-017）
+  // ウィンドウの幅に合わせて、サイドバー・問題文・右下のパネルを細くする（D-017）
   const [windowWidth, setWindowWidth] = useState(window.innerWidth);
   useEffect(() => {
     const onResize = () => setWindowWidth(window.innerWidth);
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, []);
-  const { sidebarWidth, rightWidth } = fitColumns(windowWidth, sidebar, rightColumn);
+  const widths = fitWorkArea(windowWidth, sidebar, workArea);
+  const { panes, splitters } = workAreaLayout(workArea, widths, heldSplitter);
 
   function dragSidebar(clientX: number) {
     const width = clientX - ACTIVITYBAR_WIDTH;
@@ -1879,37 +1856,68 @@ function App() {
       setSidebar((current) => ({ ...current, visible: false }));
       return;
     }
-    const max = window.innerWidth - ACTIVITYBAR_WIDTH - rightWidth - CENTER_MIN;
+    const right = Math.max(widths.problemWidth, widths.bottomRightWidth);
+    const max = window.innerWidth - ACTIVITYBAR_WIDTH - SPLITTERS_WIDTH - right - CENTER_MIN;
     setSidebar({ width: clamp(width, SIDEBAR_MIN, max), visible: true });
   }
 
-  function dragRightColumn(clientX: number) {
-    const width = window.innerWidth - clientX;
-    if (shouldCollapse(width, RIGHT_COLUMN_MIN)) {
-      setRightColumn((current) => ({ ...current, visible: false }));
-      return;
+  function endSidebarDrag(cancelled: boolean) {
+    if (cancelled && sidebarDragStartRef.current) {
+      setSidebar(sidebarDragStartRef.current);
     }
-    const max = window.innerWidth - ACTIVITYBAR_WIDTH - sidebarWidth - CENTER_MIN;
-    setRightColumn({ width: clamp(width, RIGHT_COLUMN_MIN, max), visible: true });
+    sidebarDragStartRef.current = null;
   }
 
-  function dragPanel(
-    column: HTMLElement | null,
-    clientY: number,
-    setPanel: (update: (current: PanelState) => PanelState) => void,
-  ) {
-    if (!column) {
-      return;
+  // パネルを開く。境目をつかんでいる間なら、つかんだときの形も変える（次に動かしたときに閉じないように）
+  function changeWorkArea(change: (current: WorkArea) => WorkArea) {
+    if (dragStartRef.current) {
+      dragStartRef.current = change(dragStartRef.current);
     }
-    const next = panelFromDrag(column, clientY);
-    setPanel((current) => next ?? { ...current, visible: false });
+    setWorkArea(change);
+  }
+
+  function dragSplitter(id: SplitterId, clientX: number, clientY: number) {
+    const start = dragStartRef.current;
+    const frame = workAreaRef.current?.getBoundingClientRect();
+    if (start && frame) {
+      setWorkArea(dragWorkArea(start, id, { x: clientX, y: clientY }, frame));
+    }
+  }
+
+  // 取り消されたときは、つかんだときの形に戻す
+  function endSplitterDrag(cancelled: boolean) {
+    if (cancelled && dragStartRef.current) {
+      setWorkArea(dragStartRef.current);
+    }
+    dragStartRef.current = null;
+    setHeldSplitter(null);
+  }
+
+  // 作業の場所の中の境目。つかんでいる間は、その形にない境目になっても隠さない（見えない形で残す）
+  function workAreaSplitter(id: SplitterId) {
+    const { box, show } = splitters[id];
+    const atLeftEdge = id === "bottomRightLeft" && box.left.part === 0;
+    return (
+      <Splitter
+        orientation={id === "bottomTop" || id === "bottomRightTop" ? "horizontal" : "vertical"}
+        className={`${show === "held" ? "splitter-held" : ""} ${atLeftEdge ? "splitter-at-left" : ""}`}
+        style={toStyle(box)}
+        hidden={show === "hidden"}
+        onDragStart={() => {
+          dragStartRef.current = workArea;
+          setHeldSplitter(id);
+        }}
+        onDrag={(clientX, clientY) => dragSplitter(id, clientX, clientY)}
+        onDragEnd={endSplitterDrag}
+      />
+    );
   }
 
   return (
     <div
       className="app"
       style={{
-        gridTemplateColumns: `${ACTIVITYBAR_WIDTH}px ${sidebarWidth}px 1px minmax(0, 1fr) 1px ${rightWidth}px`,
+        gridTemplateColumns: `${ACTIVITYBAR_WIDTH}px ${widths.sidebarWidth}px 1px minmax(0, 1fr)`,
       }}
     >
       {/* アクティビティバー（D-042・D-045）：サイドバーの中身の「エクスプローラー」「検索」「実行とデバッグ」（D-182）・「コンテスト」（D-218）・「メモ」（D-263）。
@@ -2068,7 +2076,11 @@ function App() {
       <Splitter
         orientation="vertical"
         className="splitter-sidebar"
+        onDragStart={() => {
+          sidebarDragStartRef.current = sidebar;
+        }}
         onDrag={(clientX) => dragSidebar(clientX)}
+        onDragEnd={endSidebarDrag}
       />
 
       {/* ボタンゾーン：問題の選択欄（Phase 3a。D-115）と「実行」「サンプルテスト」（D-044・D-046・D-047・D-100） */}
@@ -2125,12 +2137,11 @@ function App() {
         </PaneBoundary>
       </div>
 
-      <div className="center-column" ref={centerColumnRef}>
+      {/* 作業の場所（小さな作業 3。F32）。4 つの部品と境目は、どの形でも、ここの直下に同じ順番で置く。
+          形で変えるのは style と hidden だけにする（部品を移す・外すと、書きかけや表の中身が消える） */}
+      <div className="work-area" ref={workAreaRef}>
         {/* エディタ（CodeMirror 6）。ファイルの読み書きは作業 4・5 で加える */}
-        <main
-          className="editor"
-          style={{ flexGrow: bottomPanel.visible ? 1 - bottomPanel.ratio : 1 }}
-        >
+        <main className="editor" style={toStyle(panes.editor)}>
           {/* サイドバーを閉じているとき（⌘B）も、知らせが見えるように、エディタの上にも出す（Phase 10 作業 7） */}
           {error && !sidebar.visible && (
             <div className="editor-error" role="alert">
@@ -2225,16 +2236,11 @@ function App() {
           />
           </PaneBoundary>
         </main>
-        <Splitter
-          orientation="horizontal"
-          onDrag={(_, clientY) =>
-            dragPanel(centerColumnRef.current, clientY, setBottomPanel)
-          }
-        />
+        {workAreaSplitter("bottomTop")}
         <section
           className="bottom-panel"
-          hidden={!bottomPanel.visible}
-          style={{ flexGrow: bottomPanel.ratio }}
+          hidden={panes.bottom === null}
+          style={panes.bottom ? toStyle(panes.bottom) : undefined}
         >
           <PaneBoundary name="下部パネル">
           <BottomPanel
@@ -2272,18 +2278,11 @@ function App() {
           />
           </PaneBoundary>
         </section>
-      </div>
-
-      <Splitter
-        orientation="vertical"
-        className="splitter-right"
-        onDrag={(clientX) => dragRightColumn(clientX)}
-      />
-
-      <div className="right-column" ref={rightColumnRef} hidden={!rightColumn.visible}>
+        {workAreaSplitter("problemLeft")}
         <section
           className="problem"
-          style={{ flexGrow: bottomRightPanel.visible ? 1 - bottomRightPanel.ratio : 1 }}
+          hidden={panes.problem === null}
+          style={panes.problem ? toStyle(panes.problem) : undefined}
         >
           <PaneBoundary name="問題文">
           <ProblemPane
@@ -2304,17 +2303,12 @@ function App() {
           />
           </PaneBoundary>
         </section>
-        <Splitter
-          orientation="horizontal"
-          onDrag={(_, clientY) =>
-            dragPanel(rightColumnRef.current, clientY, setBottomRightPanel)
-          }
-        />
+        {workAreaSplitter("bottomRightTop")}
         {/* 右下パネル：「提出結果」（Phase 6 作業 3。D-148 §2.7）と「追跡」（Phase 31。D-253）。デバッグ情報はサイドバーに置く（Phase 12 作業 1。D-182） */}
         <section
           className="bottom-right-panel"
-          hidden={!bottomRightPanel.visible}
-          style={{ flexGrow: bottomRightPanel.ratio }}
+          hidden={panes.bottomRight === null}
+          style={panes.bottomRight ? toStyle(panes.bottomRight) : undefined}
         >
           <PaneBoundary name="右下パネル">
           <BottomRightPanel
@@ -2352,6 +2346,7 @@ function App() {
           />
           </PaneBoundary>
         </section>
+        {workAreaSplitter("bottomRightLeft")}
       </div>
       {settingsOpen && appearance && (
         <PaneBoundary name="設定" onClose={() => setSettingsOpen(false)}>
