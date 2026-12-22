@@ -200,6 +200,10 @@ export type FollowRow = {
   score: number;
   penalty: number;
   elapsedSecs: number | null;
+  // Rated の参加（順位表にいなければ false）
+  rated: boolean;
+  // 予想 perf（近似。小さな作業 3）。出さないときは null
+  performance: number | null;
   cells: FollowCell[];
 };
 
@@ -210,6 +214,8 @@ export type FollowTable = {
   meKnown: boolean;
   // 設定の追跡するユーザーの数
   followCount: number;
+  // 予想 perf を出さない理由。あれば「perf」の列を出さない（小さな作業 3）
+  performanceNote: string | null;
 };
 
 export type StandingsOutcome =

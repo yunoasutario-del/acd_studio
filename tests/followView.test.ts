@@ -11,9 +11,12 @@ import {
   followGuide,
   groupRankText,
   officialRankText,
+  PERFORMANCE_TIP,
+  performanceView,
   REFRESH_COOLDOWN_MS,
   rowNote,
   scoreText,
+  showsPerformance,
   tabOnShowSubmissions,
   totalTimeText,
   userLabel,
@@ -35,6 +38,8 @@ function row(overrides: Partial<FollowRow> = {}): FollowRow {
     score: 300,
     penalty: 1,
     elapsedSecs: 1234,
+    rated: true,
+    performance: 1509,
     cells: [EMPTY],
     ...overrides,
   };
@@ -46,6 +51,7 @@ function table(overrides: Partial<FollowTable> = {}): FollowTable {
     rows: [row({ me: true, user: "fake_me" })],
     meKnown: true,
     followCount: 2,
+    performanceNote: null,
     ...overrides,
   };
 }
@@ -168,4 +174,32 @@ test("決めたこと 10：「更新」は押してから 10 秒は押せない"
 test("AC31-07：「提出結果」を出すときは、「追跡」を出していても「提出結果」のタブにする", () => {
   assert.equal(tabOnShowSubmissions("follow"), "submissions");
   assert.equal(tabOnShowSubmissions("submissions"), "submissions");
+});
+
+test("S3-01・S3-03：予想 perf の出し方。値と「予想 perf（近似）」、Unrated の参加ならそのことも添える", () => {
+  assert.equal(PERFORMANCE_TIP, "予想 perf（近似）");
+  assert.deepEqual(performanceView(row()), { text: "1509", tip: "予想 perf（近似）", value: 1509 });
+  assert.deepEqual(performanceView(row({ performance: 0 })), { text: "0", tip: "予想 perf（近似）", value: 0 });
+  assert.deepEqual(performanceView(row({ rated: false, performance: 1500 })), {
+    text: "1500",
+    tip: "予想 perf（近似）。Unrated の参加なので、Rated の人の中に入れたときの順位で計算",
+    value: 1500,
+  });
+});
+
+test("S3-04：提出のない人・順位表にいない人の予想 perf は「—」（マウスを乗せたときの文はない）", () => {
+  const none = { text: "—", tip: null, value: null };
+  assert.deepEqual(performanceView(row({ submitted: false, rank: null, groupRank: null, performance: null })), none);
+  assert.deepEqual(
+    performanceView(row({ found: false, submitted: false, rated: false, rank: null, groupRank: null, performance: null })),
+    none,
+  );
+});
+
+test("S3-05：予想 perf を出さない理由があれば、「perf」の列を出さない", () => {
+  assert.equal(showsPerformance(table()), true);
+  assert.equal(
+    showsPerformance(table({ performanceNote: "Rated でないコンテストなので、予想 perf は出しません" })),
+    false,
+  );
 });

@@ -1,5 +1,5 @@
 // 右下の「追跡」のタブ（Phase 31。元の版の D-253・D-254。docs/windows-features-plan.md 13 章）。
-// 問題文の欄の問題のコンテストについて、自分と追跡するユーザーの順位・得点・問題ごとの AC 状況を、順位表から出す。
+// 問題文の欄の問題のコンテストについて、自分と追跡するユーザーの順位・得点・問題ごとの AC 状況・予想 perf（小さな作業 3。いちばん右の列）を、順位表から出す。
 // 読むのは「更新」（順位表だけを 1 回。押してから 10 秒は押せない）と、サイドバーの「コンテスト」の読み（App が結果を渡す）のときだけ。
 // タブを開いただけでは読まない（決めたこと 10）。並びと「#」は Rust 側が決める（D-254）
 import { useEffect, useState } from "react";
@@ -10,9 +10,12 @@ import {
   followGuide,
   groupRankText,
   officialRankText,
+  PERFORMANCE_TIP,
+  performanceView,
   REFRESH_COOLDOWN_MS,
   rowNote,
   scoreText,
+  showsPerformance,
   totalTimeText,
   userLabel,
   type FollowState,
@@ -77,6 +80,7 @@ function FollowPanel({ contest, state, loggedIn, loading, onRefresh, onLogin, on
   const waiting = !canRefresh(pressedAt, Date.now());
   const showLogin = state?.notLoggedIn || (!loggedIn && table === null);
   const guide = table ? followGuide(table) : null;
+  const showPerformance = table !== null && showsPerformance(table);
   return (
     <div className="follow-body">
       <div className="follow-head">
@@ -122,6 +126,7 @@ function FollowPanel({ contest, state, loggedIn, loading, onRefresh, onLogin, on
         </p>
       )}
       {table && !table.meKnown && <p className="contest-note">自分の ID が分からないので、自分の行は出していません。</p>}
+      {table && table.rows.length > 0 && table.performanceNote && <p className="contest-note">{table.performanceNote}</p>}
       {table && table.rows.length > 0 && (
         <div className="follow-scroll">
           <table className="follow-table">
@@ -138,11 +143,17 @@ function FollowPanel({ contest, state, loggedIn, loading, onRefresh, onLogin, on
                     {task.label}
                   </th>
                 ))}
+                {showPerformance && (
+                  <th className="follow-num" title={PERFORMANCE_TIP}>
+                    perf
+                  </th>
+                )}
               </tr>
             </thead>
             <tbody>
               {table.rows.map((row) => {
                 const note = rowNote(row);
+                const performance = performanceView(row);
                 return (
                   <tr key={row.user.toLowerCase()} className={row.me ? "follow-me" : undefined}>
                     <td className="follow-num">{groupRankText(row)}</td>
@@ -173,6 +184,15 @@ function FollowPanel({ contest, state, loggedIn, loading, onRefresh, onLogin, on
                         </td>
                       );
                     })}
+                    {showPerformance && (
+                      <td
+                        className="follow-num"
+                        title={performance.tip ?? undefined}
+                        style={performance.value !== null ? { color: ratingColor(performance.value) } : undefined}
+                      >
+                        {performance.text}
+                      </td>
+                    )}
                   </tr>
                 );
               })}
