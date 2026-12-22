@@ -21,6 +21,8 @@ export type Layout = {
   settingsTabActive: boolean;
   // 「過去問」の「JOI」で選んだ小分け（Phase 36。元の版の D-260）。前の state.json にない・形が違うときは、Rust 側が書かない（null・なし）
   pastJoi?: string | null;
+  // 右下のパネルだけの幅（px。小さな作業 3。F32）。問題文と同じ幅で動く間は書かない。形が違うときは、Rust 側が使わない
+  bottomRightWidth?: number | null;
 };
 
 export type LoadedKeyBinding = {

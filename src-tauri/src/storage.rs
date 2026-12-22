@@ -64,6 +64,28 @@ pub struct Layout {
         skip_serializing_if = "Option::is_none"
     )]
     pub past_joi: Option<String>,
+    // 右下のパネルだけの幅（px。小さな作業 3。F32 の 7）。問題文と同じ幅で動く間・前の state.json にはないので、なければ None。
+    // 形が違う（数でない・0 以下・10000 より大きい）ときも None にし、state.json 全体は読めない扱いにしない
+    #[serde(
+        default,
+        deserialize_with = "lenient_width",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub bottom_right_width: Option<f64>,
+}
+
+// bottomRightWidth の上限（px）
+const WIDTH_MAX: f64 = 10000.0;
+
+// 幅を読む。どんな値でも読み、0 より大きく上限以下の数だけを残す
+fn lenient_width<'de, D>(deserializer: D) -> Result<Option<f64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_f64()
+        .filter(|width| *width > 0.0 && *width <= WIDTH_MAX))
 }
 
 // pastJoi の上限の長さ（文字の数）
@@ -1325,6 +1347,7 @@ mod tests {
                 settings_tab_open: true,
                 settings_tab_active: true,
                 past_joi: Some("ho".to_string()),
+                bottom_right_width: Some(520.0),
             },
             workspace: Some(PathBuf::from("/tmp/ws")),
             tabs: vec!["src/main.rs".to_string()],
@@ -1469,6 +1492,80 @@ mod tests {
             panic!("読めない");
         };
         assert_eq!(state.layout.past_joi, Some("y".repeat(16)));
+    }
+
+    // S3-14：右下のパネルだけの幅（bottomRightWidth）を書いて読める。前の版の state.json（項目がない）も読め、
+    // 項目は書かない（画面は問題文と同じ幅にする）
+    #[test]
+    fn loads_state_with_and_without_the_bottom_right_width() {
+        for width in [serde_json::json!(612.5), serde_json::json!(10000)] {
+            let dir = TempDir::new("state-bottom-right-width");
+            ensure_dir(&dir.0).unwrap();
+            let mut value = serde_json::to_value(sample_state()).unwrap();
+            value["layout"]["bottomRightWidth"] = width.clone();
+            fs::write(dir.0.join(STATE_FILE), value.to_string()).unwrap();
+            let Ok(Loaded::Ok(state)) = load_state(&dir.0) else {
+                panic!("読めない：{width}");
+            };
+            // 書き直しても残る
+            save_state(&dir.0, &state).unwrap();
+            let saved: serde_json::Value =
+                serde_json::from_slice(&fs::read(dir.0.join(STATE_FILE)).unwrap()).unwrap();
+            assert_eq!(
+                saved["layout"]["bottomRightWidth"].as_f64(),
+                width.as_f64(),
+                "{width}"
+            );
+        }
+        let dir = TempDir::new("state-no-bottom-right-width");
+        ensure_dir(&dir.0).unwrap();
+        let mut value = serde_json::to_value(sample_state()).unwrap();
+        value["layout"]
+            .as_object_mut()
+            .unwrap()
+            .remove("bottomRightWidth");
+        fs::write(dir.0.join(STATE_FILE), value.to_string()).unwrap();
+        let Ok(Loaded::Ok(state)) = load_state(&dir.0) else {
+            panic!("読めない");
+        };
+        assert_eq!(state.tabs, vec!["src/main.rs".to_string()]);
+        let again = serde_json::to_value(&state).unwrap();
+        assert!(again["layout"].get("bottomRightWidth").is_none());
+    }
+
+    // S3-14・F32 の 7：bottomRightWidth の形が違っても（数でない・0 以下・10000 より大きい）、state.json 全体は読め（退避しない）、
+    // その項目だけを使わない
+    #[test]
+    fn reads_a_bad_bottom_right_width_as_none_without_moving_the_state_aside() {
+        for bad in [
+            serde_json::json!("440"),
+            serde_json::json!(true),
+            serde_json::json!(null),
+            serde_json::json!([440]),
+            serde_json::json!({ "width": 440 }),
+            serde_json::json!(0),
+            serde_json::json!(-1),
+            serde_json::json!(10000.5),
+        ] {
+            let dir = TempDir::new("state-bad-bottom-right-width");
+            ensure_dir(&dir.0).unwrap();
+            let mut value = serde_json::to_value(sample_state()).unwrap();
+            value["layout"]["bottomRightWidth"] = bad.clone();
+            fs::write(dir.0.join(STATE_FILE), value.to_string()).unwrap();
+            let Ok(Loaded::Ok(state)) = load_state(&dir.0) else {
+                panic!("読めない：{bad}");
+            };
+            let again = serde_json::to_value(&state).unwrap();
+            assert!(again["layout"].get("bottomRightWidth").is_none(), "{bad}");
+            assert_eq!(state.layout.right_width, 400.0, "{bad}");
+            assert_eq!(state.tabs, vec!["src/main.rs".to_string()], "{bad}");
+            // 退避していない（state.json だけがある）
+            let names: Vec<_> = fs::read_dir(&dir.0)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(names, vec![STATE_FILE.to_string()], "{bad}");
+        }
     }
 
     #[test]
