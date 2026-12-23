@@ -19,6 +19,7 @@ import type { Language } from "../ipc/workspace";
 import { japanesePhrases } from "./phrases";
 import { indentRainbow } from "./indentRainbow";
 import { errorLens } from "./errorLens";
+import { fullWidthSpaceMarks } from "./fullWidthSpaceMarks";
 import { keepScrollOnClickFocus } from "./clickFocus";
 import { publishCursor } from "./breadcrumbTrail";
 import { yieldsKeyToApp } from "../keybindings";
@@ -97,6 +98,13 @@ const editorTheme = EditorView.theme(
     ".cm-indent-rainbow-2": { backgroundColor: "var(--indent-rainbow-2)" },
     ".cm-indent-rainbow-3": { backgroundColor: "var(--indent-rainbow-3)" },
     ".cm-indent-rainbow-4": { backgroundColor: "var(--indent-rainbow-4)" },
+    // 全角スペース（Phase 43。F33 の 11）。選択の色は字の後ろに描かれるので、半透明の色を使う。
+    // 字の幅を変えないように、枠は内側の影で描く
+    ".cm-fullWidthSpace": {
+      backgroundColor: "var(--full-width-space)",
+      boxShadow: "inset 0 0 0 1px var(--full-width-space)",
+      borderRadius: "2px",
+    },
     // 診断のある行の色と行末のメッセージ（Phase 8 作業 5。D-158）。行の色は背景の画像として重ね、
     // 今いる行の色と合わせて見えるようにする
     ".cm-errorLens-line-error": {
@@ -209,6 +217,7 @@ export function createEditorState(
       editorTheme,
       syntaxHighlighting(highlightStyle),
       indentRainbow,
+      fullWidthSpaceMarks,
       errorLens,
       keepScrollOnClickFocus,
       lspCompartment.of([]),

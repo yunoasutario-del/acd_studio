@@ -406,7 +406,7 @@ function ViewSection({
   onSettingsUi,
 }: {
   draft: Appearance;
-  onToggle: (which: "indentRainbow" | "errorLens" | "breadcrumbs", on: boolean) => void;
+  onToggle: (which: "indentRainbow" | "fullWidthSpace" | "errorLens" | "breadcrumbs", on: boolean) => void;
   onFontSize: (which: "editorFontSize" | "problemFontSize", size: number) => void;
   onSettingsUi: (ui: SettingsUi) => void;
 }) {
@@ -423,6 +423,14 @@ function ViewSection({
           onChange={(event) => onToggle("indentRainbow", event.target.checked)}
         />
         インデントの段に色を付ける
+      </label>
+      <label className="settings-check">
+        <input
+          type="checkbox"
+          checked={draft.fullWidthSpace}
+          onChange={(event) => onToggle("fullWidthSpace", event.target.checked)}
+        />
+        全角スペースを目立たせる
       </label>
       <label className="settings-check">
         <input

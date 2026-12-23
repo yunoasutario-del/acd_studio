@@ -1,5 +1,7 @@
 import { useState } from "react";
 import { exitLabel, type CaseResult, type Interaction, type Verdict } from "../ipc/run";
+import ComplexityResult from "./ComplexityResult";
+import type { ComplexityState } from "./complexityView";
 import { failedNames } from "./testCases";
 import { isDebuggableCase } from "./debugView";
 
@@ -13,8 +15,10 @@ export type TestState = {
   summary: string | null;
   // コンパイルエラーで終わった（CE。D-140）
   compileError?: boolean;
-  // この結果を出した処理：サンプルテスト、ランダムテスト（Phase 4b 作業 3。D-143）、対話テスト（Phase 4c 作業 2。D-144）
-  mode: "sample" | "random" | "interactive";
+  // この結果を出した処理：サンプルテスト、ランダムテスト（Phase 4b 作業 3。D-143）、対話テスト（Phase 4c 作業 2。D-144）、計算量（Phase 43）
+  mode: "sample" | "random" | "interactive" | "complexity";
+  // 計算量の段とまとめ（mode が complexity のときだけ）
+  complexity?: ComplexityState;
   // ランダムテストの今の回（実行中だけ入る）
   progress: { index: number; total: number; seed: number } | null;
 };
@@ -325,6 +329,22 @@ function TestResults({
 }: { state: TestState; notice: string | null } & RunProps) {
   const failed = failedNames(state.cases);
   const random = state.mode === "random";
+  if (state.mode === "complexity" && state.complexity) {
+    return (
+      <div className="test-results">
+        {state.compileError ? (
+          <div className="test-summary">
+            <VerdictBadge code="CE" tone="ng" />
+            <span className="case-verdict-text">コンパイルエラー（実行していません。エラー一覧を見てください）</span>
+          </div>
+        ) : (
+          // 測れたときは、まとめを下に詳しく出す
+          state.summary && !state.complexity.summary && <div className="test-summary">{state.summary}</div>
+        )}
+        <ComplexityResult state={state.complexity} />
+      </div>
+    );
+  }
   // 押せない理由：実行できない状態の理由が先、なければ失敗したケースがないこと
   const retryBlocked = blocked ?? (failed.length === 0 ? "失敗したケースがありません" : null);
   return (

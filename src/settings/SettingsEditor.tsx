@@ -386,6 +386,7 @@ function SettingsEditor(props: Props) {
         return (
           <>
             {item("indentRainbow", check(f.appearance.indentRainbow, "色を付ける", (on) => setAppearanceValue({ indentRainbow: on })))}
+            {item("fullWidthSpace", check(f.appearance.fullWidthSpace, "目立たせる", (on) => setAppearanceValue({ fullWidthSpace: on })))}
             {item("errorLens", check(f.appearance.errorLens, "出す", (on) => setAppearanceValue({ errorLens: on })))}
             {item("breadcrumbs", check(f.appearance.breadcrumbs, "出す", (on) => setAppearanceValue({ breadcrumbs: on })))}
             {item(

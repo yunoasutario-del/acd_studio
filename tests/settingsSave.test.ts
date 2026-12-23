@@ -57,6 +57,7 @@ function draft(overrides: Partial<SettingsDraft> = {}): SettingsDraft {
     appearance: {
       colors: {},
       indentRainbow: true,
+      fullWidthSpace: true,
       errorLens: true,
       breadcrumbs: true,
       editorFontSize: 13,

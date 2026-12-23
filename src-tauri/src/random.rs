@@ -78,7 +78,7 @@ pub(crate) fn pipe_input(bytes: &[u8]) -> Result<File, String> {
     Ok(File::from(OwnedFd::from(reader)))
 }
 
-fn command(executable: &Program, dir: &Path) -> Command {
+pub(crate) fn command(executable: &Program, dir: &Path) -> Command {
     let mut command = executable.command();
     command.current_dir(dir);
     toolchain::clear_ide_env(&mut command);
@@ -86,19 +86,22 @@ fn command(executable: &Program, dir: &Path) -> Command {
 }
 
 // 生成器・愚直解を 1 回動かした結果
-enum Helper {
+pub(crate) enum Helper {
     Done(Vec<u8>),
     Stopped,
     Failed(String),
 }
 
 // 生成器（seed を引数で渡す）か愚直解（入力を標準入力で渡す）を、通常実行と同じ上限（D-096）で 1 回動かす。
+// scale は、生成器の 2 つ目の引数に渡す大きさの割合（計算量。Phase 43）。ランダムテストでは渡さない（None）。
 // 0 で終わり、出力の全体を得られたときだけ成功。失敗の理由と標準エラーは実行ログに出す
-fn run_helper(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_helper(
     what: &str,
     executable: &Program,
     dir: &Path,
     seed: u64,
+    scale: Option<f64>,
     input: Option<&[u8]>,
     cancel: &Arc<AtomicBool>,
     emit: &mut dyn FnMut(RunEvent),
@@ -111,6 +114,9 @@ fn run_helper(
         },
         None => {
             program.arg(seed.to_string());
+            if let Some(scale) = scale {
+                program.arg(scale.to_string());
+            }
             None
         }
     };
@@ -134,7 +140,7 @@ fn run_helper(
 // process::run は、子が動いている間だけ止める印を Stopped にし、子が終わったあとの残りの出力の読み取りは、止める印があれば
 // すぐやめる。そのため、止める印と子の終わりが重なると、Stopped ではなく、出力が途中の結果（Exited(0) などで output_left_open）になる。
 // 出力が途中なのは止めたためなので、ランダムテストでは止めたことにする（失敗として数えない・保存しない）
-fn stopped_while_reading(result: &process::RunResult, cancel: &AtomicBool) -> bool {
+pub(crate) fn stopped_while_reading(result: &process::RunResult, cancel: &AtomicBool) -> bool {
     result.output_left_open && cancel.load(Ordering::SeqCst)
 }
 
@@ -327,8 +333,16 @@ pub(crate) fn run_random(
             total,
             seed,
         });
-        let input = match run_helper("生成器", plan.generator, plan.dir, seed, None, cancel, emit)
-        {
+        let input = match run_helper(
+            "生成器",
+            plan.generator,
+            plan.dir,
+            seed,
+            None,
+            None,
+            cancel,
+            emit,
+        ) {
             Helper::Done(bytes) => bytes,
             Helper::Stopped => {
                 interrupted = true;
@@ -341,6 +355,7 @@ pub(crate) fn run_random(
             plan.naive,
             plan.dir,
             seed,
+            None,
             Some(&input),
             cancel,
             emit,

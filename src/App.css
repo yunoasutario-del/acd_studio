@@ -26,7 +26,8 @@ body {
 .app {
   display: grid;
   /* 列の幅は App.tsx で指定する（ドラッグで変わるため） */
-  grid-template-rows: var(--toolbar-height) minmax(0, 1fr);
+  /* ツールバーは、ボタンが 1 段に入りきらないとき、段を増やして高くなる（Phase 43） */
+  grid-template-rows: auto minmax(0, 1fr);
   grid-template-areas:
     "activitybar sidebar split-sidebar toolbar"
     "activitybar sidebar split-sidebar work";
@@ -401,8 +402,14 @@ body.dragging-horizontal * {
 .toolbar {
   grid-area: toolbar;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  padding: 0 12px;
+  align-content: center;
+  row-gap: 6px;
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: var(--toolbar-height);
+  padding: 6px 12px;
   background: var(--bg-toolbar);
   border-bottom: 1px solid var(--border);
 }
@@ -1164,7 +1171,9 @@ button.breadcrumb:focus-visible {
 /* ボタンゾーンの「実行」「サンプルテスト」（Phase 2 作業 1） */
 .run-buttons {
   display: flex;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  min-width: 0;
 }
 
 /* 自前のツールチップ（D-023）。マウスを乗せたとき・キーボードで選んだときに、ボタンの下に出す */
@@ -1179,14 +1188,22 @@ button.breadcrumb:focus-visible {
   top: calc(100% + 6px);
   left: 0;
   z-index: 20;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: calc(50vw - 16px);
   padding: 4px 8px;
   border: 1px solid var(--border);
   border-radius: 4px;
   background: var(--bg-toolbar);
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
   color: var(--fg-default);
-  white-space: nowrap;
   pointer-events: none;
+}
+
+/* 窓の右半分のボタンでは、左へ伸ばす（窓の外に出ないように。Phase 43。runState.ts の tipSide） */
+.run-button-wrap[data-tip-side="right"][data-tip]::after {
+  right: 0;
+  left: auto;
 }
 
 .run-button {
@@ -1198,6 +1215,7 @@ button.breadcrumb:focus-visible {
   background: var(--bg-tab-active);
   color: var(--fg-strong);
   font: inherit;
+  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -1604,6 +1622,88 @@ button.breadcrumb:focus-visible {
   white-space: nowrap;
 }
 
+/* 計算量（Phase 43。F33 の 10）：まとめ・グラフ・表 */
+.complexity-summary {
+  margin-top: 8px;
+  color: var(--fg-default);
+}
+
+.complexity-growth {
+  color: var(--fg-strong);
+  font-size: 15px;
+}
+
+.complexity-over {
+  color: var(--lens-warning);
+}
+
+.complexity-chart {
+  max-width: 560px;
+  margin: 8px 0;
+}
+
+.complexity-chart svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.complexity-grid {
+  stroke: var(--border);
+  stroke-width: 1;
+}
+
+.complexity-crosshair {
+  stroke: var(--fg-muted);
+  stroke-width: 1;
+}
+
+.complexity-tick {
+  fill: var(--fg-secondary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.complexity-readout {
+  fill: var(--fg-strong);
+  font-size: 12px;
+  paint-order: stroke;
+  stroke: var(--bg-base);
+  stroke-width: 4px;
+}
+
+.complexity-line {
+  fill: none;
+  stroke: var(--accent-focus);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.complexity-estimate {
+  stroke-dasharray: 2 6;
+}
+
+.complexity-limit {
+  stroke: var(--lens-warning);
+  stroke-width: 1.5;
+}
+
+.complexity-dot {
+  fill: var(--bg-base);
+  stroke: var(--accent-focus);
+  stroke-width: 2;
+}
+
+.complexity-dot.used {
+  fill: var(--accent-focus);
+}
+
+.complexity-table {
+  width: auto;
+  font-variant-numeric: tabular-nums;
+}
+
 .case-none {
   margin-top: 2px;
   color: var(--fg-muted);
@@ -1737,6 +1837,11 @@ button.breadcrumb:focus-visible {
   min-width: 0;
 }
 
+/* 予約も残り時間もないときは、場所を取らない（空のまま次の段に落ちて、すき間ができないように。Phase 43） */
+.toolbar-end:empty {
+  display: none;
+}
+
 .reservation-badge {
   display: flex;
   align-items: center;
@@ -1764,8 +1869,10 @@ button.breadcrumb:focus-visible {
 
 .problem-selector {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+  min-width: 0;
   margin-right: 12px;
 }
 
@@ -2056,7 +2163,9 @@ button.breadcrumb:focus-visible {
 /* デバッグ中のボタン（Phase 5 作業 2。D-146 2.5）。「デバッグ」の位置に並べる */
 .debug-buttons {
   display: flex;
-  gap: 4px;
+  flex-wrap: wrap;
+  gap: 6px 4px;
+  min-width: 0;
 }
 
 .debug-buttons .run-button {
@@ -2571,10 +2680,15 @@ button.breadcrumb:focus-visible {
 }
 
 /* 表示の入切（Phase 8 作業 6。D-159。パンくずリストは Phase 18 作業 1、D-216）。settings.json の editor.indentRainbow・
-   editor.errorLens・editor.breadcrumbs が false のとき、
+   editor.fullWidthSpace（Phase 43）・editor.errorLens・editor.breadcrumbs が false のとき、
    appearance.ts が body に付ける。エディタのテーマの規則より詳しいセレクターで消す */
 body.hide-indent-rainbow .cm-editor [class*="cm-indent-rainbow-"] {
   background-color: transparent;
+}
+
+body.hide-full-width-space .cm-editor .cm-fullWidthSpace {
+  background-color: transparent;
+  box-shadow: none;
 }
 
 body.hide-error-lens .cm-editor .cm-errorLens-message {

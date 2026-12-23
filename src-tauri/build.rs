@@ -40,6 +40,7 @@ fn main() {
             "resolve_target",
             "start_run",
             "start_random",
+            "start_complexity",
             "start_interactive",
             "stop_run",
             "start_debug",

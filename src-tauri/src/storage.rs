@@ -196,6 +196,8 @@ pub struct Appearance {
     // 色の変数の名前（先頭の -- を除く）と値。色の変数の名前か、値が色として読めるかは、画面側で確かめる
     pub colors: BTreeMap<String, String>,
     pub indent_rainbow: bool,
+    // 全角スペースの強調（Phase 43。F33 の 12）
+    pub full_width_space: bool,
     pub error_lens: bool,
     // パンくずリスト（Phase 18 作業 1。D-216）
     pub breadcrumbs: bool,
@@ -621,6 +623,7 @@ impl Default for Appearance {
         Appearance {
             colors: BTreeMap::new(),
             indent_rainbow: true,
+            full_width_space: true,
             error_lens: true,
             breadcrumbs: true,
             editor_font_size: DEFAULT_FONT_SIZE,
@@ -662,6 +665,7 @@ pub fn parse_appearance(value: &Value) -> (Appearance, Vec<String>) {
     }
     if let Some(editor) = section(value, "editor", &mut problems) {
         appearance.indent_rainbow = flag(editor, "indentRainbow", "editor", &mut problems);
+        appearance.full_width_space = flag(editor, "fullWidthSpace", "editor", &mut problems);
         appearance.error_lens = flag(editor, "errorLens", "editor", &mut problems);
         appearance.breadcrumbs = flag(editor, "breadcrumbs", "editor", &mut problems);
         appearance.editor_font_size = font_size(editor, "editor", &mut problems);
@@ -1098,6 +1102,7 @@ pub fn write_settings(
     };
     let editor = serde_json::json!({
         "indentRainbow": appearance.indent_rainbow,
+        "fullWidthSpace": appearance.full_width_space,
         "errorLens": appearance.error_lens,
         "breadcrumbs": appearance.breadcrumbs,
         "fontSize": appearance.editor_font_size,
@@ -1265,7 +1270,7 @@ pub fn write_default_settings(dir: &Path) -> Result<(), String> {
         "version": VERSION,
         "keyBindings": default_key_bindings(),
         "colors": {},
-        "editor": { "indentRainbow": true, "errorLens": true, "breadcrumbs": true, "fontSize": DEFAULT_FONT_SIZE },
+        "editor": { "indentRainbow": true, "fullWidthSpace": true, "errorLens": true, "breadcrumbs": true, "fontSize": DEFAULT_FONT_SIZE },
         "problem": {
             "fontSize": DEFAULT_FONT_SIZE,
             "buttons": ProblemSettings::default().buttons,
@@ -1627,6 +1632,53 @@ mod tests {
             panic!("読めるはず");
         };
         assert_eq!(loaded.appearance.settings_ui, SettingsUi::Editor);
+    }
+
+    // Phase 43（AC43-17）：全角スペースの強調の入切。書いていない前の settings.json では出す。形が違えば出して知らせる。
+    // 設定の画面の保存で書き、ほかの項目は残す
+    #[test]
+    fn reads_and_writes_the_full_width_space_switch() {
+        let read = |editor: Value| parse_appearance(&serde_json::json!({ "editor": editor }));
+        let (appearance, problems) = read(serde_json::json!({ "indentRainbow": false }));
+        assert!(appearance.full_width_space && problems.is_empty());
+        let (appearance, problems) = read(serde_json::json!({ "fullWidthSpace": false }));
+        assert!(!appearance.full_width_space && problems.is_empty());
+        let (appearance, problems) = read(serde_json::json!({ "fullWidthSpace": 1 }));
+        assert!(appearance.full_width_space);
+        assert_eq!(
+            problems,
+            vec!["editor.fullWidthSpace（true か false にしてください）".to_string()]
+        );
+
+        let dir = TempDir::new("full-width-space");
+        ensure_dir(&dir.0).unwrap();
+        fs::write(
+            dir.0.join(SETTINGS_FILE),
+            r#"{"version": 1, "keyBindings": [], "editor": {"other": 1}}"#,
+        )
+        .unwrap();
+        let appearance = Appearance {
+            full_width_space: false,
+            ..Appearance::default()
+        };
+        write_settings(
+            &dir.0,
+            &[],
+            &appearance,
+            &SubmitSettings::default(),
+            &NotifySettings::default(),
+            &ProblemSettings::default(),
+            Interpreter::Cpython,
+        )
+        .unwrap();
+        let value: Value =
+            serde_json::from_slice(&fs::read(dir.0.join(SETTINGS_FILE)).unwrap()).unwrap();
+        assert_eq!(value["editor"]["fullWidthSpace"], false);
+        assert_eq!(value["editor"]["other"], 1);
+        let Ok(Loaded::Ok(loaded)) = load_settings(&dir.0) else {
+            panic!("読めるはず");
+        };
+        assert!(!loaded.appearance.full_width_space);
     }
 
     #[test]

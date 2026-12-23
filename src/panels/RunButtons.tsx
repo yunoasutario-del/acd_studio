@@ -1,11 +1,14 @@
 import type { StepAction } from "../ipc/debug";
-import type { ButtonView, debugButtons } from "./runState";
+import { useState } from "react";
+import { tipSide, type ButtonView, type debugButtons } from "./runState";
 import { IS_MAC } from "../keybindings";
 
 type Props = {
   run: ButtonView;
   test: ButtonView;
   random: ButtonView;
+  // 「計算量」（Phase 43。F33 の 9）
+  complexity: ButtonView;
   interactive: ButtonView;
   debug: ButtonView;
   // 「提出」（Phase 6。D-148 §2.2）。「デバッグ」の右に、少し間をあけて置く
@@ -19,6 +22,7 @@ type Props = {
   onRun: () => void;
   onTest: () => void;
   onRandom: () => void;
+  onComplexity: () => void;
   onInteractive: () => void;
   onDebug: () => void;
   onDebugAction: (action: StepAction) => void;
@@ -43,8 +47,16 @@ function RunButton({
 }) {
   const disabled = view.disabledReason !== null;
   const tip = view.disabledReason ?? hint;
+  const [side, setSide] = useState<"left" | "right">("left");
+  const place = (element: HTMLElement) => setSide(tipSide(element.getBoundingClientRect().left, window.innerWidth));
   return (
-    <span className="run-button-wrap" data-tip={tip}>
+    <span
+      className="run-button-wrap"
+      data-tip={tip}
+      data-tip-side={side}
+      onPointerEnter={(event) => place(event.currentTarget)}
+      onFocus={(event) => place(event.currentTarget)}
+    >
       <button
         type="button"
         className={`run-button ${className ?? ""}`}
@@ -62,12 +74,13 @@ function RunButton({
   );
 }
 
-// ボタンゾーンの「実行」「サンプルテスト」「ランダムテスト」「対話テスト」「デバッグ」「提出」（D-044・D-100・D-143・D-144・D-146・D-148）。
+// ボタンゾーンの「実行」「サンプルテスト」「ランダムテスト」「計算量」「対話テスト」「デバッグ」「提出」（D-044・D-100・D-143・D-144・D-146・D-148）。
 // デバッグ中は「デバッグ」の位置に、続行／一時停止・ステップオーバー・ステップイン・ステップアウト・停止を並べる
 function RunButtons({
   run,
   test,
   random,
+  complexity,
   interactive,
   debug,
   submit,
@@ -77,6 +90,7 @@ function RunButtons({
   onRun,
   onTest,
   onRandom,
+  onComplexity,
   onInteractive,
   onDebug,
   onDebugAction,
@@ -89,6 +103,7 @@ function RunButtons({
       <RunButton view={run} hint={hint} onClick={onRun} />
       <RunButton view={test} hint={hint} onClick={onTest} />
       <RunButton view={random} hint={hint} onClick={onRandom} />
+      <RunButton view={complexity} hint={hint} onClick={onComplexity} />
       <RunButton view={interactive} hint={hint} onClick={onInteractive} />
       {debugging ? (
         <span className="debug-buttons" role="group" aria-label="デバッグの操作">

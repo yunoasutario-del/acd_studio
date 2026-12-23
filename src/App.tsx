@@ -137,7 +137,9 @@ import {
   type LspStatus,
 } from "./editor/lsp";
 import type { TestState } from "./panels/TestResults";
+import type { ComplexityState } from "./panels/complexityView";
 import {
+  startComplexity,
   startInteractive,
   startRandom,
   startRun,
@@ -763,18 +765,18 @@ function App() {
   // 保存している間に「停止」が押されたら true（保存の後に始めない）
   const stopRequestedRef = useRef(false);
 
-  // 「実行」「サンプルテスト」「ランダムテスト」「対話テスト」「デバッグ」ボタン（kind がどれか）。
+  // 「実行」「サンプルテスト」「ランダムテスト」「計算量」「対話テスト」「デバッグ」ボタン（kind がどれか）。
   // 実行中は、押したボタンが「停止」なので、止める（D-009・D-013）。
   // cases を渡すと、その名前（`sample-N`・`random-N`）のケースだけをテストし直す（結果の一部を入れ替える。Phase 4a 作業 2。D-137）。
   // ランダムテスト（Phase 4b 作業 3。D-143）は、結果を「テスト結果」のタブに出す。
   // デバッグ（Phase 5 作業 2。D-146）は、dev でビルドして lldb-dap で動かす。出力と経過は実行ログに出す
   // debugCase は、デバッグの標準入力にするケース（テスト結果の「このケースをデバッグ」。D-146 2.4）
   async function handleStart(
-    kind: "run" | "test" | "random" | "interactive" | "debug",
+    kind: "run" | "test" | "random" | "complexity" | "interactive" | "debug",
     cases?: string[],
     debugCase?: string,
   ) {
-    const test = kind === "test" || kind === "random" || kind === "interactive";
+    const test = kind === "test" || kind === "random" || kind === "complexity" || kind === "interactive";
     if (runningRef.current) {
       stopRequestedRef.current = true;
       void stopRun();
@@ -796,6 +798,8 @@ function App() {
           ? "testing"
           : kind === "random"
             ? "randomTesting"
+            : kind === "complexity"
+            ? "measuring"
             : kind === "interactive"
               ? "interactiveTesting"
               : "debugging",
@@ -824,13 +828,17 @@ function App() {
         cases: cases && state ? state.cases : [],
         running: null,
         summary: null,
-        mode: kind === "random" ? "random" : kind === "interactive" ? "interactive" : "sample",
+        mode: kind === "random" || kind === "complexity" || kind === "interactive" ? kind : "sample",
         progress: null,
+        complexity: kind === "complexity" ? { steps: [], progress: null, summary: null } : undefined,
       }));
     }
     // デバッグを始めると、デバッグコンソールを前に出す（D-146 2.8）
     setPanelTab(test ? "results" : kind === "debug" ? "debugConsole" : "log");
     changeWorkArea(openBottomPanel);
+    // 計算量（Phase 43）の段・進み具合・まとめを入れる
+    const updateComplexity = (update: (state: ComplexityState) => ComplexityState) =>
+      setTestState((state) => (state?.complexity ? { ...state, complexity: update(state.complexity) } : state));
     const onEvent = (event: RunEvent) => {
       if (event.type === "log") {
         setRunLog((log) => appendLog(log ?? [], event.kind, event.text));
@@ -841,6 +849,12 @@ function App() {
       } else if (event.type === "randomProgress") {
         const progress = { index: event.index, total: event.total, seed: event.seed };
         setTestState((state) => state && { ...state, progress });
+      } else if (event.type === "complexityProgress") {
+        const { denominator, run, runs } = event;
+        updateComplexity((state) => ({ ...state, progress: { denominator, run, runs } }));
+      } else if (event.type === "complexityStep") {
+        const step = event.step;
+        updateComplexity((state) => ({ ...state, steps: [...state.steps, step] }));
       } else if (event.type === "debug") {
         debug.onEvent(event.event);
         // プログラムの出力（標準出力と標準エラーは混ざって届く）と終わり方は、デバッグコンソールに出す（D-146 2.8）
@@ -871,6 +885,9 @@ function App() {
             (state) => state && { ...state, running: null, progress: null, summary, compileError },
           );
         }
+        if (finish.kind === "measured") {
+          updateComplexity((state) => ({ ...state, progress: null, summary: finish }));
+        }
         if (event.finish.kind === "compileError") {
           setPanelTab("errors");
         } else if (event.finish.kind === "failed" || event.finish.kind === "buildStopped") {
@@ -882,6 +899,8 @@ function App() {
     try {
       if (kind === "random") {
         await startRandom(runOn, onEvent);
+      } else if (kind === "complexity") {
+        await startComplexity(runOn, onEvent);
       } else if (kind === "debug") {
         const breakpoints = allBreakpoints().map(({ path, entries }) => ({
           path,
@@ -903,6 +922,7 @@ function App() {
       }
       // 失敗などで終わりのイベントが届かなかったときも、「実行中」の表示を消す
       setTestState((state) => (state?.progress ? { ...state, progress: null } : state));
+      updateComplexity((state) => (state.progress ? { ...state, progress: null } : state));
       // 結果は Rust 側が履歴に残したので、読み直す
       void refreshHistory();
     }
@@ -2106,6 +2126,7 @@ function App() {
           run={buttons.run}
           test={buttons.test}
           random={buttons.random}
+          complexity={buttons.complexity}
           interactive={buttons.interactive}
           debug={buttons.debug}
           submit={submitView}
@@ -2117,6 +2138,7 @@ function App() {
           onRun={() => void handleStart("run")}
           onTest={() => void handleStart("test")}
           onRandom={() => void handleStart("random")}
+          onComplexity={() => void handleStart("complexity")}
           onInteractive={() => void handleStart("interactive")}
           onDebug={() => void handleStart("debug")}
           onDebugAction={(action: StepAction) => debug.step(action)}

@@ -1,5 +1,6 @@
 // 実行ログの中身と、終わり方の説明（Phase 2 作業 4）
 import { exitLabel, type Finish, type LogKind } from "../ipc/run";
+import { describeMeasured } from "./complexityView";
 import { exitText } from "./debugView";
 
 // lsp は rust-analyzer の状態・失敗の理由・標準エラー（画面で足す行。Phase 3b-2 作業 3。D-130）
@@ -71,6 +72,9 @@ export function describeFinish(finish: Finish): string {
       }
       return `ランダムテスト：成功（${finish.total} 回すべて、愚直解と一致しました）`;
     }
+    case "measured":
+      // 計算量（Phase 43）
+      return describeMeasured(finish);
     case "submitted":
       // AtCoder への提出（Phase 6。D-148 §2.8）
       if (finish.error) {

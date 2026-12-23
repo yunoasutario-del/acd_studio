@@ -1,12 +1,13 @@
 // 実行の状態と、ボタンゾーンのボタンの表示（D-013 の状態表、D-023 の無効の理由）
 
-// 待機中、通常実行中、サンプルテスト中、ランダムテスト中、対話テスト中、デバッグ中。
+// 待機中、通常実行中、サンプルテスト中、ランダムテスト中、計算量を測っている間、対話テスト中、デバッグ中。
 // IDE 全体で同時に動く処理は 1 つだけ（D-013。デバッグも含む。D-146 2.5）
 export type RunState =
   | "idle"
   | "running"
   | "testing"
   | "randomTesting"
+  | "measuring"
   | "interactiveTesting"
   | "debugging";
 
@@ -46,6 +47,7 @@ export function runButtons(
   run: ButtonView;
   test: ButtonView;
   random: ButtonView;
+  complexity: ButtonView;
   interactive: ButtonView;
   debug: ButtonView;
 } {
@@ -59,6 +61,10 @@ export function runButtons(
     random: {
       label: active === "randomTesting" ? "停止" : "ランダムテスト",
       disabledReason: active === "randomTesting" ? null : BUSY,
+    },
+    complexity: {
+      label: active === "measuring" ? "停止" : "計算量",
+      disabledReason: active === "measuring" ? null : BUSY,
     },
     interactive: {
       label: active === "interactiveTesting" ? "停止" : "対話テスト",
@@ -75,9 +81,15 @@ export function runButtons(
     run: { label: "実行", disabledReason: reason },
     test: { label: "サンプルテスト", disabledReason: reason },
     random: { label: "ランダムテスト", disabledReason: reason },
+    complexity: { label: "計算量", disabledReason: reason },
     interactive: { label: "対話テスト", disabledReason: reason },
     debug: { label: "デバッグ", disabledReason: reason },
   };
+}
+
+// ボタンのツールチップを、どちらの端にそろえるか。窓の右半分のボタンでは右の端にそろえて左へ伸ばす（窓の外に出ないように。Phase 43）
+export function tipSide(buttonLeft: number, windowWidth: number): "left" | "right" {
+  return buttonLeft < windowWidth / 2 ? "left" : "right";
 }
 
 // 「提出」ボタン（Phase 6 作業 3。D-148 §2.2）。押せる条件：信頼した作業領域で、実行の対象と問題が決まっていて、

@@ -1,4 +1,5 @@
 import type { HistoryEntry, HistoryKind } from "../ipc/history";
+import { formatMs } from "./complexityView";
 import { describeFinish } from "./runLog";
 
 // 下部パネルの「履歴」のタブ（Phase 4a 作業 4。D-137）。今の作業領域の実行履歴を新しい順に並べる
@@ -9,6 +10,7 @@ const KIND_LABELS: Record<HistoryKind, string> = {
   partialTest: "サンプルテスト（一部のケース）",
   randomTest: "ランダムテスト",
   interactiveTest: "対話テスト",
+  complexity: "計算量",
   submit: "提出",
 };
 
@@ -32,6 +34,10 @@ function formatElapsed(entry: HistoryEntry): string {
     finish.maxElapsedMs !== null
   ) {
     return `最長 ${finish.maxElapsedMs} ms`;
+  }
+  // 計算量は、割合 1 の大きさでの時間（Phase 43）
+  if (finish.kind === "measured" && finish.fullMs !== null) {
+    return `${finish.estimated ? "約 " : ""}${formatMs(finish.fullMs)}`;
   }
   return "—";
 }
