@@ -191,6 +191,8 @@ pub enum Finish {
         // 解答の実行時間のうち最長（ミリ秒。止めた回は含めない）
         max_elapsed_ms: Option<u64>,
     },
+    // 計算量を測った（Phase 43）。段ごとの結果は ComplexityStep で送り、ここにはまとめだけを入れる（履歴に残すのもこれ）
+    Measured(Box<crate::complexity::ComplexitySummary>),
     // デバッグをした（Phase 5 作業 1。D-145・D-146）。実行履歴には残さない
     Debugged {
         // プログラムの終了コード（`exited` の知らせ）。届かなかった（止めた・アダプターが落ちた）なら None
@@ -293,6 +295,16 @@ pub enum RunEvent {
         index: usize,
         total: usize,
         seed: u64,
+    },
+    // 計算量（Phase 43）：割合 1/denominator の run 回目を始めた。run が 0 なら入力を作っている
+    ComplexityProgress {
+        denominator: u32,
+        run: u32,
+        runs: u32,
+    },
+    // 計算量の 1 つの段が終わった
+    ComplexityStep {
+        step: crate::complexity::ComplexityStep,
     },
     // デバッグの知らせ（Phase 5 作業 1。D-146）
     Debug {
@@ -1852,6 +1864,36 @@ pub fn start_random(
     let guard = RunGuard(control);
     let finish =
         crate::random::random_target(&dir, &root, &target, &langs, start_seed, &cancel, &channel);
+    drop(guard);
+    send(
+        &channel,
+        RunEvent::Finished {
+            finish: finish.clone(),
+        },
+    );
+    Ok(finish)
+}
+
+// 計算量を測り始め、終わるまで待つ（Phase 43）。dir はパッケージのディレクトリ（作業領域の中で確かめ済み）。
+// problem_limits は、問題の時間の制限（ミリ秒）とメモリの制限（MiB）。終わり方を返す（実行履歴に残す）
+pub fn start_complexity(
+    dir: PathBuf,
+    target: Target,
+    langs: LangSettings,
+    problem_limits: (Option<u64>, Option<u64>),
+    control: &RunControl,
+    channel: Channel<RunEvent>,
+) -> Result<Finish, String> {
+    let cancel = control.begin()?;
+    let guard = RunGuard(control);
+    let finish = crate::complexity::complexity_target(
+        &dir,
+        &target,
+        &langs,
+        problem_limits,
+        &cancel,
+        &channel,
+    );
     drop(guard);
     send(
         &channel,

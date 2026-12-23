@@ -43,6 +43,7 @@
     "allow-resolve-target",
     "allow-start-run",
     "allow-start-random",
+    "allow-start-complexity",
     "allow-start-interactive",
     "allow-stop-run",
     "allow-start-debug",

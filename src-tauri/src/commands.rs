@@ -696,6 +696,64 @@ pub async fn start_random(
     Ok(())
 }
 
+// 計算量の見当（Phase 43。F33）。ビルドして、大きさを変えた入力で解答を動かす。終わるまで返らない。
+// 経過は on_event で送る。終わったら、まとめを実行履歴に残す。
+// 生成器・解答は利用者のコードなので、信頼していない作業領域では拒否する（D-128）
+#[tauri::command]
+pub async fn start_complexity(
+    target: Target,
+    on_event: tauri::ipc::Channel<RunEvent>,
+    app: AppHandle,
+    workspace: State<'_, Workspace>,
+) -> Result<(), String> {
+    let root = workspace.trusted_root()?;
+    let dir = package_dir(&root, &target)?;
+    let langs = lang_settings_of(&app);
+    let time_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as u64)
+        .unwrap_or(0);
+    let (package, bin) = (target.package.clone(), target.bin.clone());
+    let channel = on_event.clone();
+    let runner = app.clone();
+    let finish = tauri::async_runtime::spawn_blocking(move || {
+        // 並べて見せる制限は、保存してある問題から（取得はしない）
+        let problem = app_dir(&runner).ok().and_then(|app_dir| {
+            problem::package_problem(&app_dir, &target.package)
+                .and_then(|id| problem::load_saved(&app_dir, &id).ok())
+        });
+        let limits = (
+            problem
+                .as_ref()
+                .and_then(|problem| scaffold::time_limit_ms(&problem.time_limit)),
+            problem
+                .as_ref()
+                .and_then(|problem| scaffold::memory_limit_mib(&problem.memory_limit)),
+        );
+        run::start_complexity(
+            dir,
+            target,
+            langs,
+            limits,
+            &runner.state::<RunControl>(),
+            on_event,
+        )
+    })
+    .await
+    .map_err(|_| "実行できません".to_string())??;
+    record_history(
+        &app,
+        &channel,
+        &root,
+        time_ms,
+        package,
+        bin,
+        history::Kind::Complexity,
+        finish,
+    );
+    Ok(())
+}
+
 // 対話テスト（Phase 4c 作業 1。D-144）。ビルドして、解答とジャッジをつないでケースごとに動かす。終わるまで返らない。
 // cases は、実行するケースの名前（`interactive-N`。1 ケースだけ・失敗したケースだけの再実行）。経過は on_event で送る。
 // 終わったら、結果を実行履歴に残す。解答・ジャッジは利用者のコードなので、信頼していない作業領域では拒否する（D-128）

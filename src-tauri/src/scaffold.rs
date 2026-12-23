@@ -225,7 +225,7 @@ fn write_new(path: &Path, content: &str) -> Result<bool, String> {
 }
 
 // 問題の時間の制限（「2 sec」「2.5 sec」「500 ms」）のミリ秒。読めなければ None
-fn time_limit_ms(text: &str) -> Option<u64> {
+pub(crate) fn time_limit_ms(text: &str) -> Option<u64> {
     let mut parts = text.split_whitespace();
     let number: f64 = parts.next()?.parse().ok()?;
     let scale = match parts.next()? {
@@ -238,7 +238,7 @@ fn time_limit_ms(text: &str) -> Option<u64> {
 }
 
 // 問題のメモリの制限（「1024 MiB」。古い問題の「256 MB」も数をそのまま使う。「1 GiB」）の MiB。読めなければ None
-fn memory_limit_mib(text: &str) -> Option<u64> {
+pub(crate) fn memory_limit_mib(text: &str) -> Option<u64> {
     let mut parts = text.split_whitespace();
     let number: f64 = parts.next()?.parse().ok()?;
     let scale = match parts.next()? {

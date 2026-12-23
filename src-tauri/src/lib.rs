@@ -1,6 +1,7 @@
 mod atcoder_problems;
 mod commands;
 mod compare;
+mod complexity;
 mod confirm;
 mod cpp;
 mod cpp_bundle;
@@ -204,6 +205,7 @@ pub fn run() {
             commands::resolve_target,
             commands::start_run,
             commands::start_random,
+            commands::start_complexity,
             commands::start_interactive,
             commands::stop_run,
             commands::start_debug,

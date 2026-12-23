@@ -34,6 +34,8 @@ pub enum Kind {
     RandomTest,
     // 対話テスト（Phase 4c 作業 1。D-144）
     InteractiveTest,
+    // 計算量の見当（Phase 43。F33 の 8）
+    Complexity,
     // AtCoder への提出（Phase 6 作業 2。D-148）。ソースの写し・セッションは残さない
     Submit,
 }
@@ -303,6 +305,48 @@ mod tests {
         assert!(entries_for(&dir.0, "/ws").unwrap().is_empty());
         assert_eq!(entries_for(&dir.0, "/other").unwrap().len(), 1);
         assert_eq!(clear_for(&dir.0, "/ws").unwrap(), 0);
+    }
+
+    // Phase 43（AC43-12）：計算量の結果が、ファイルを経由しても保たれる。種類の知らない行は、その行だけ読まない
+    #[test]
+    fn keeps_complexity_entries_readable() {
+        let dir = TempDir::new("complexity");
+        let summary = crate::complexity::ComplexitySummary {
+            exponent: Some(2.01),
+            word: Some("N² くらい".to_string()),
+            used: vec![8, 4, 2],
+            startup_ms: Some(12),
+            note: None,
+            full_ms: Some(8100),
+            estimated: true,
+            memory_kib: Some(2048),
+            memory_denominator: Some(2),
+            limits: crate::complexity::ShownLimits {
+                time_ms: 2000,
+                time_from_problem: true,
+                memory_mib: 1024,
+                memory_from_problem: false,
+            },
+            interrupted: false,
+        };
+        record(&dir.0, entry(1, "/ws", ran(12))).unwrap();
+        record(
+            &dir.0,
+            Entry {
+                kind: Kind::Complexity,
+                ..entry(2, "/ws", Finish::Measured(Box::new(summary.clone())))
+            },
+        )
+        .unwrap();
+        let listed = entries_for(&dir.0, "/ws").unwrap();
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed[0].kind, Kind::Complexity);
+        assert!(matches!(&listed[0].finish, Finish::Measured(read) if **read == summary));
+        let json = serde_json::to_value(&listed[0]).unwrap();
+        assert_eq!(json["kind"], "complexity");
+        assert_eq!(json["finish"]["kind"], "measured");
+        assert_eq!(json["finish"]["fullMs"], 8100);
+        assert_eq!(json["finish"]["limits"]["timeFromProblem"], true);
     }
 
     #[test]
