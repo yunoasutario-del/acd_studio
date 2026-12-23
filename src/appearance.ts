@@ -105,6 +105,7 @@ export const COLOR_GROUPS: { title: string; items: { name: string; label: string
       { name: "indent-rainbow-2", label: "インデント 2 段目" },
       { name: "indent-rainbow-3", label: "インデント 3 段目" },
       { name: "indent-rainbow-4", label: "インデント 4 段目" },
+      { name: "full-width-space", label: "全角スペース" },
       { name: "lens-error", label: "エラーのメッセージ" },
       { name: "lens-error-line", label: "エラーの行" },
       { name: "lens-warning", label: "警告のメッセージ" },
@@ -181,6 +182,7 @@ export function applyAppearance(appearance: Appearance): string[] {
   style.setProperty("--font-size-editor", `${appearance.editorFontSize}px`);
   style.setProperty("--font-size-problem", `${appearance.problemFontSize}px`);
   document.body.classList.toggle("hide-indent-rainbow", !appearance.indentRainbow);
+  document.body.classList.toggle("hide-full-width-space", !appearance.fullWidthSpace);
   document.body.classList.toggle("hide-error-lens", !appearance.errorLens);
   document.body.classList.toggle("hide-breadcrumbs", !appearance.breadcrumbs);
   return problems;

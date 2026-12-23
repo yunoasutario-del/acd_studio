@@ -79,6 +79,8 @@
   --indent-rainbow-2: rgba(127, 255, 127, 0.18);
   --indent-rainbow-3: rgba(255, 127, 255, 0.2);
   --indent-rainbow-4: rgba(79, 236, 236, 0.2);
+  /* エディタの全角スペース（Phase 43。背景と枠に重ねて使うので、半透明にする） */
+  --full-width-space: rgba(255, 140, 0, 0.35);
   --lens-error: #f14c4c;
   --lens-error-line: rgba(229, 83, 75, 0.2);
   --lens-warning: #cca700;

@@ -2571,10 +2571,15 @@ button.breadcrumb:focus-visible {
 }
 
 /* 表示の入切（Phase 8 作業 6。D-159。パンくずリストは Phase 18 作業 1、D-216）。settings.json の editor.indentRainbow・
-   editor.errorLens・editor.breadcrumbs が false のとき、
+   editor.fullWidthSpace（Phase 43）・editor.errorLens・editor.breadcrumbs が false のとき、
    appearance.ts が body に付ける。エディタのテーマの規則より詳しいセレクターで消す */
 body.hide-indent-rainbow .cm-editor [class*="cm-indent-rainbow-"] {
   background-color: transparent;
+}
+
+body.hide-full-width-space .cm-editor .cm-fullWidthSpace {
+  background-color: transparent;
+  box-shadow: none;
 }
 
 body.hide-error-lens .cm-editor .cm-errorLens-message {

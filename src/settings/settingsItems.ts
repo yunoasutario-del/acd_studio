@@ -6,6 +6,7 @@ import { SETTINGS_SECTIONS, type Section } from "./notifySettings.ts";
 
 export type SettingsItemId =
   | "indentRainbow"
+  | "fullWidthSpace"
   | "errorLens"
   | "breadcrumbs"
   | "editorFontSize"
@@ -42,6 +43,13 @@ export const SETTINGS_ITEMS: SettingsItem[] = [
     label: "インデントの色分け",
     description: "インデントの段に色を付けます。",
     json: "editor.indentRainbow",
+  },
+  {
+    id: "fullWidthSpace",
+    section: "view",
+    label: "全角スペースの強調",
+    description: "エディタの全角スペースに、色と枠を付けます（コメント・文字列の中も）。",
+    json: "editor.fullWidthSpace",
   },
   {
     id: "errorLens",

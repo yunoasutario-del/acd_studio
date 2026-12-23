@@ -39,6 +39,8 @@ export type Appearance = {
   // 色の変数の名前（先頭の -- を除く）と値。名前と値は、画面側（appearance.ts）で確かめる
   colors: Record<string, string>;
   indentRainbow: boolean;
+  // 全角スペースの強調（Phase 43）
+  fullWidthSpace: boolean;
   errorLens: boolean;
   // パンくずリスト（Phase 18 作業 1。D-216）
   breadcrumbs: boolean;

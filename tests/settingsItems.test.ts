@@ -38,6 +38,7 @@ test("項目の表：どの項目も分類があり、id は重ならない。se
     assert.ok(item.label.length > 0);
   }
   const json = (id: string) => SETTINGS_ITEMS.find((item) => item.id === id)?.json;
+  assert.equal(json("fullWidthSpace"), "editor.fullWidthSpace");
   assert.equal(json("editorFontSize"), "editor.fontSize");
   assert.equal(json("problemFontSize"), "problem.fontSize");
   assert.equal(json("settingsUi"), "editor.settingsUi");
