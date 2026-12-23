@@ -145,3 +145,25 @@ export function followGuide(table: FollowTable): string | null {
     ? "追跡するユーザーはいません。設定の「追跡」で ID を足すと（1 行に 1 人、30 人まで）、ここに並びます。"
     : null;
 }
+
+// 「perf」の列の見出しと値にマウスを乗せたときの文（小さな作業 3。計画書 26 章）
+export const PERFORMANCE_TIP = "予想 perf（近似）";
+
+// 「perf」の列を出すか（AHC・Rated でないコンテストなどでは、列の代わりに理由を出す）
+export function showsPerformance(table: FollowTable): boolean {
+  return table.performanceNote === null;
+}
+
+// 「perf」の列：出す文字・マウスを乗せたときの文・色を付ける値。提出のない人・順位表にいない人は「—」
+export function performanceView(row: FollowRow): { text: string; tip: string | null; value: number | null } {
+  if (row.performance === null) {
+    return { text: "—", tip: null, value: null };
+  }
+  return {
+    text: String(row.performance),
+    tip: row.rated
+      ? PERFORMANCE_TIP
+      : `${PERFORMANCE_TIP}。Unrated の参加なので、Rated の人の中に入れたときの順位で計算`,
+    value: row.performance,
+  };
+}

@@ -338,18 +338,108 @@ pub fn summarize(
     contest: &str,
     info: &ContestInfo,
 ) -> Result<StandingsSummary, String> {
-    Ok(summarize_parsed(&parse(json)?, my_name, contest, info))
+    let standings = parse(json)?;
+    let mut predictor = Predictor::new(&standings, contest, info);
+    Ok(summarize_parsed(
+        &standings,
+        my_name,
+        contest,
+        &mut predictor,
+    ))
 }
 
 fn parse(json: &str) -> Result<Standings, String> {
     serde_json::from_str(json).map_err(|_| FORMAT_ERROR.to_string())
 }
 
+// 予想 perf の計算（自分〔サイドバー〕と追跡する人の両方で使う。小さな作業 3）。
+// Rated の人の APerf の一覧は 1 回だけ作り、Rated 内の順位が同じなら計算を使い回す
+// （同じ順位表とトップの中では、予想 perf は Rated 内の順位だけで決まる）
+struct Predictor<'a> {
+    rated: Vec<&'a Row>,
+    // 予想 perf を出さないコンテストでは空
+    aperfs: Vec<f64>,
+    upper: Option<i64>,
+    // 予想 perf・予想 diff を出さない理由（no_prediction_reason）
+    reason: Option<&'static str>,
+    // Rated 内の順位（f64 のビット）→ 予想 perf
+    known: HashMap<u64, i64>,
+}
+
+impl<'a> Predictor<'a> {
+    fn new(standings: &'a Standings, contest: &str, info: &ContestInfo) -> Self {
+        let rated: Vec<&Row> = standings
+            .standings_data
+            .iter()
+            .filter(|row| row.is_rated)
+            .collect();
+        let reason = no_prediction_reason(contest, info);
+        let upper = match info.rated {
+            RatedRange::Rated { upper } => upper,
+            _ => None,
+        };
+        let aperfs = if reason.is_some() {
+            Vec::new()
+        } else {
+            rated
+                .iter()
+                .map(|row| {
+                    row.competitions
+                        .and_then(|n| inner_rating(row.before_rating(standings.fixed), n))
+                        .unwrap_or_else(|| initial_aperf(info.start, upper))
+                })
+                .collect()
+        };
+        Predictor {
+            rated,
+            aperfs,
+            upper,
+            reason,
+            known: HashMap::new(),
+        }
+    }
+
+    // Rated 内の順位。その人を除いた Rated の人のうち、上の人と同じ順位の人を数え、同順位は平均する
+    fn rated_rank(&self, target: &Row) -> f64 {
+        let (less, equal) = self
+            .rated
+            .iter()
+            .filter(|row| !std::ptr::eq(**row, target))
+            .fold((0u32, 0u32), |(less, equal), row| {
+                if row.rank < target.rank {
+                    (less + 1, equal)
+                } else if row.rank == target.rank {
+                    (less, equal + 1)
+                } else {
+                    (less, equal)
+                }
+            });
+        f64::from(less) + f64::from(equal + 2) / 2.0
+    }
+
+    // Rated 内の順位から予想 perf。出さないコンテスト・Rated の人が 1 人もいないときは None
+    fn performance(&mut self, rated_rank: f64) -> Option<i64> {
+        if self.aperfs.is_empty() {
+            return None;
+        }
+        let (aperfs, upper) = (&self.aperfs, self.upper);
+        Some(*self.known.entry(rated_rank.to_bits()).or_insert_with(|| {
+            let raw = raw_performance(aperfs, rated_rank);
+            // 上限は「上端＋401」。上端がないか 4000 以上なら上限なし（決めたこと 10）
+            let capped = match upper {
+                Some(upper) if upper < 4000 => raw.min((upper + 401) as f64),
+                _ => raw,
+            };
+            positivize(capped).round() as i64
+        }))
+    }
+}
+
 fn summarize_parsed(
     standings: &Standings,
     my_name: Option<&str>,
     contest: &str,
-    info: &ContestInfo,
+    predictor: &mut Predictor,
 ) -> StandingsSummary {
     let fixed = standings.fixed;
     let rows = &standings.standings_data;
@@ -358,52 +448,17 @@ fn summarize_parsed(
         rows.iter()
             .find(|row| row.submitted() && row.user_screen_name.eq_ignore_ascii_case(name))
     });
-    let rated: Vec<&Row> = rows.iter().filter(|row| row.is_rated).collect();
-    let mine = me.map(|me| {
-        // 自分を除いた Rated の人のうち、上の人と同じ順位の人を数え、同順位は平均する
-        let (less, equal) = rated.iter().filter(|row| !std::ptr::eq(**row, me)).fold(
-            (0u32, 0u32),
-            |(less, equal), row| {
-                if row.rank < me.rank {
-                    (less + 1, equal)
-                } else if row.rank == me.rank {
-                    (less, equal + 1)
-                } else {
-                    (less, equal)
-                }
-            },
-        );
-        MyResult {
-            rank: me.rank,
-            rated_rank: f64::from(less) + f64::from(equal + 2) / 2.0,
-            rated: me.is_rated,
-        }
+    let mine = me.map(|me| MyResult {
+        rank: me.rank,
+        rated_rank: predictor.rated_rank(me),
+        rated: me.is_rated,
     });
-    let note = no_prediction_reason(contest, info);
-    let upper = match info.rated {
-        RatedRange::Rated { upper } => upper,
-        _ => None,
-    };
-    let performance = match (&note, &mine) {
-        (None, Some(mine)) if !rated.is_empty() => {
-            let aperfs: Vec<f64> = rated
-                .iter()
-                .map(|row| {
-                    row.competitions
-                        .and_then(|n| inner_rating(row.before_rating(fixed), n))
-                        .unwrap_or_else(|| initial_aperf(info.start, upper))
-                })
-                .collect();
-            let raw = raw_performance(&aperfs, mine.rated_rank);
-            // 上限は「上端＋401」。上端がないか 4000 以上なら上限なし（決めたこと 10）
-            let capped = match upper {
-                Some(upper) if upper < 4000 => raw.min((upper + 401) as f64),
-                _ => raw,
-            };
-            Some(positivize(capped).round() as i64)
-        }
-        _ => None,
-    };
+    let performance = mine
+        .as_ref()
+        .and_then(|mine| predictor.performance(mine.rated_rank));
+    let note = predictor
+        .reason
+        .map(|reason| format!("{reason}、予想 perf と予想 diff は出しません"));
     let abc = contest.starts_with("abc");
     let tasks = standings
         .task_info
@@ -486,6 +541,10 @@ pub struct FollowRow {
     pub score: f64,
     pub penalty: u32,
     pub elapsed_secs: Option<u64>,
+    // Rated の参加（順位表にいなければ false）
+    pub rated: bool,
+    // 予想 perf（近似。小さな作業 3）。提出がない・順位表にいない・出さないコンテストなら None
+    pub performance: Option<i64>,
     // 問題ごとのます（tasks と同じ順）
     pub cells: Vec<FollowCell>,
 }
@@ -499,6 +558,8 @@ pub struct FollowTable {
     pub me_known: bool,
     // 設定の追跡するユーザーの数（0 人なら、画面は設定の案内を出す。AC31-08）
     pub follow_count: usize,
+    // 予想 perf を出さない理由（Rated でない・AHC など）。あれば、画面は「perf」の列を出さない
+    pub performance_note: Option<String>,
 }
 
 // 順位表の JSON から、自分（me。分からなければ None）と追跡するユーザー（follow）の行を取り出す（D-253）。
@@ -506,9 +567,13 @@ pub struct FollowTable {
 pub fn follow_table(
     json: &str,
     me: Option<&str>,
+    contest: &str,
+    info: &ContestInfo,
     follow: &[String],
 ) -> Result<FollowTable, String> {
-    Ok(follow_parsed(&parse(json)?, me, follow))
+    let standings = parse(json)?;
+    let mut predictor = Predictor::new(&standings, contest, info);
+    Ok(follow_parsed(&standings, me, follow, &mut predictor))
 }
 
 // サイドバーの「コンテスト」の読み（Phase 31。AC31-03）：1 回読んだ順位表から、順位・予想 perf・予想 diff と、追跡の表の両方を作る
@@ -520,9 +585,10 @@ pub fn summarize_with_follow(
     follow: &[String],
 ) -> Result<(StandingsSummary, FollowTable), String> {
     let standings = parse(json)?;
+    let mut predictor = Predictor::new(&standings, contest, info);
     Ok((
-        summarize_parsed(&standings, my_name, contest, info),
-        follow_parsed(&standings, my_name, follow),
+        summarize_parsed(&standings, my_name, contest, &mut predictor),
+        follow_parsed(&standings, my_name, follow, &mut predictor),
     ))
 }
 
@@ -564,7 +630,13 @@ fn follow_cell(result: Option<&TaskResult>) -> FollowCell {
     }
 }
 
-fn follow_row(tasks: &[TaskInfo], user: &str, me: bool, row: Option<&Row>) -> FollowRow {
+fn follow_row(
+    tasks: &[TaskInfo],
+    user: &str,
+    me: bool,
+    row: Option<&Row>,
+    predictor: &mut Predictor,
+) -> FollowRow {
     let Some(row) = row else {
         return FollowRow {
             user: user.to_string(),
@@ -577,6 +649,8 @@ fn follow_row(tasks: &[TaskInfo], user: &str, me: bool, row: Option<&Row>) -> Fo
             score: 0.0,
             penalty: 0,
             elapsed_secs: None,
+            rated: false,
+            performance: None,
             cells: tasks.iter().map(|_| follow_cell(None)).collect(),
         };
     };
@@ -609,6 +683,12 @@ fn follow_row(tasks: &[TaskInfo], user: &str, me: bool, row: Option<&Row>) -> Fo
         } else {
             None
         },
+        rated: row.is_rated,
+        performance: if submitted {
+            predictor.performance(predictor.rated_rank(row))
+        } else {
+            None
+        },
         cells: tasks
             .iter()
             .map(|task| follow_cell(row.task_results.get(&task.task_screen_name)))
@@ -616,7 +696,12 @@ fn follow_row(tasks: &[TaskInfo], user: &str, me: bool, row: Option<&Row>) -> Fo
     }
 }
 
-fn follow_parsed(standings: &Standings, me: Option<&str>, follow: &[String]) -> FollowTable {
+fn follow_parsed(
+    standings: &Standings,
+    me: Option<&str>,
+    follow: &[String],
+    predictor: &mut Predictor,
+) -> FollowTable {
     let rows = &standings.standings_data;
     let find = |user: &str| {
         rows.iter()
@@ -638,7 +723,7 @@ fn follow_parsed(standings: &Standings, me: Option<&str>, follow: &[String]) -> 
     }
     let mut table: Vec<FollowRow> = wanted
         .iter()
-        .map(|(user, is_me)| follow_row(&standings.task_info, user, *is_me, find(user)))
+        .map(|(user, is_me)| follow_row(&standings.task_info, user, *is_me, find(user), predictor))
         .collect();
     // D-254：提出のある行（公式の順位の順）→ 提出のない行 → 順位表にいない行。安定な並べ替えなので、同じなら自分、次に設定の順
     table.sort_by_key(|row| match (row.found, row.submitted) {
@@ -664,23 +749,21 @@ fn follow_parsed(standings: &Standings, me: Option<&str>, follow: &[String]) -> 
         rows: table,
         me_known: me.is_some(),
         follow_count: follow.len(),
+        performance_note: predictor
+            .reason
+            .map(|reason| format!("{reason}、予想 perf は出しません")),
     }
 }
 
-// 予想 perf・予想 diff を出さない理由（D-230）
-fn no_prediction_reason(contest: &str, info: &ContestInfo) -> Option<String> {
+// 予想 perf・予想 diff を出さない理由（D-230）。文の前の半分だけを返し、
+// 「予想 perf と予想 diff は…」（サイドバー）か「予想 perf は…」（追跡の表）を、使う側が続ける
+fn no_prediction_reason(contest: &str, info: &ContestInfo) -> Option<&'static str> {
     if is_heuristic(contest, &info.name) {
-        return Some(
-            "AHC（ヒューリスティック）なので、予想 perf と予想 diff は出しません".to_string(),
-        );
+        return Some("AHC（ヒューリスティック）なので");
     }
     match info.rated {
-        RatedRange::Unrated => {
-            Some("Rated でないコンテストなので、予想 perf と予想 diff は出しません".to_string())
-        }
-        RatedRange::Unknown => {
-            Some("Rated の範囲が分からないので、予想 perf と予想 diff は出しません".to_string())
-        }
+        RatedRange::Unrated => Some("Rated でないコンテストなので"),
+        RatedRange::Unknown => Some("Rated の範囲が分からないので"),
         RatedRange::Rated { .. } => None,
     }
 }
@@ -1371,7 +1454,7 @@ mod tests {
     #[test]
     fn picks_followed_users() {
         let follow = follow_list(&["fake_b", "fake_none", "fake_d", "fake_c", "TESTER_ME"]);
-        let table = follow_table(&follow_standings(), Some(ME), &follow).unwrap();
+        let table = follow_table(&follow_standings(), Some(ME), "x", &abc(), &follow).unwrap();
         assert_eq!(
             table.tasks,
             [("x_a", "A"), ("x_b", "B"), ("x_c", "C")]
@@ -1462,7 +1545,7 @@ mod tests {
         let ranks = |table: &FollowTable| -> Vec<Option<u32>> {
             table.rows.iter().map(|row| row.group_rank).collect()
         };
-        let table = follow_table(&json, Some(ME), &follow).unwrap();
+        let table = follow_table(&json, Some(ME), "x", &abc(), &follow).unwrap();
         assert_eq!(
             names(&table),
             [
@@ -1479,7 +1562,7 @@ mod tests {
             [Some(1), Some(2), Some(2), Some(4), None, None]
         );
         // 自分が分からないとき：自分の行はない
-        let table = follow_table(&json, None, &follow).unwrap();
+        let table = follow_table(&json, None, "x", &abc(), &follow).unwrap();
         assert!(!table.me_known);
         assert_eq!(
             names(&table),
@@ -1487,7 +1570,7 @@ mod tests {
         );
         assert_eq!(ranks(&table), [Some(1), Some(2), Some(3), None, None]);
         // 自分が順位表にいないとき：順位表にいない行の先頭（自分、次に設定の順）
-        let table = follow_table(&json, Some("fake_gone"), &follow).unwrap();
+        let table = follow_table(&json, Some("fake_gone"), "x", &abc(), &follow).unwrap();
         assert_eq!(
             names(&table),
             [
@@ -1505,10 +1588,10 @@ mod tests {
     // AC31-08：追跡が 0 人なら自分の行だけ。自分も分からなければ空
     #[test]
     fn shows_only_me_without_followed_users() {
-        let table = follow_table(&follow_standings(), Some(ME), &[]).unwrap();
+        let table = follow_table(&follow_standings(), Some(ME), "x", &abc(), &[]).unwrap();
         assert_eq!(names(&table), [ME]);
         assert_eq!(table.follow_count, 0);
-        let table = follow_table(&follow_standings(), None, &[]).unwrap();
+        let table = follow_table(&follow_standings(), None, "x", &abc(), &[]).unwrap();
         assert!(table.rows.is_empty());
         assert_eq!(table.tasks.len(), 3);
     }
@@ -1521,12 +1604,148 @@ mod tests {
         let (summary, table) =
             summarize_with_follow(&json, Some(ME), "x", &abc(), &follow).unwrap();
         assert_eq!(summary, summarize(&json, Some(ME), "x", &abc()).unwrap());
-        assert_eq!(table, follow_table(&json, Some(ME), &follow).unwrap());
+        assert_eq!(
+            table,
+            follow_table(&json, Some(ME), "x", &abc(), &follow).unwrap()
+        );
         for json in ["", "not json", "{}", "{\"StandingsData\":3}"] {
-            let error = follow_table(json, Some(ME), &follow).unwrap_err();
+            let error = follow_table(json, Some(ME), "x", &abc(), &follow).unwrap_err();
             assert_eq!(error, FORMAT_ERROR);
             assert!(!error.contains(ME));
             assert!(summarize_with_follow(json, Some(ME), "x", &abc(), &follow).is_err());
+        }
+    }
+
+    // ---- 追跡の表の予想 perf（小さな作業 3。計画書 26 章）。ID はどれも偽のもの ----
+
+    // 1 人ずつ、サイドバーの予想 perf（その人を自分と見たとき）と、追跡の表の値が同じことを見る
+    fn assert_same_as_sidebar(json: &str, contest: &str, info: &ContestInfo, users: &[&str]) {
+        let follow = follow_list(users);
+        let table = follow_table(json, None, contest, info, &follow).unwrap();
+        for user in users {
+            let sidebar = summarize(json, Some(user), contest, info).unwrap();
+            assert!(sidebar.performance.is_some(), "{user}");
+            let row = table.rows.iter().find(|row| row.user == *user).unwrap();
+            assert_eq!(row.performance, sidebar.performance, "{user}");
+            assert_eq!(Some(row.rated), sidebar.mine.map(|mine| mine.rated));
+        }
+    }
+
+    // S3-01・S3-02：追跡する人にも自分にも、サイドバーと同じ計算の値が出る（Rated・同順位・Unrated・上限）
+    #[test]
+    fn follows_performance_like_the_sidebar() {
+        let json = standings(true, &TASKS, sample_rows());
+        let users = ["user01", "user25", ME, "user50", "guest01"];
+        assert_same_as_sidebar(&json, "abc999", &abc(), &users);
+        // 自分の行：同順位の 25 位は、サイドバーのテストと同じ 1509
+        let (summary, table) =
+            summarize_with_follow(&json, Some(ME), "abc999", &abc(), &follow_list(&users)).unwrap();
+        let me = table.rows.iter().find(|row| row.me).unwrap();
+        assert_eq!(me.performance, Some(1509));
+        assert_eq!(me.performance, summary.performance);
+        assert_eq!(table.performance_note, None);
+        // 上限（上端＋401）も同じ
+        let mut rows: Vec<Value> = (2..=11u32)
+            .map(|i| {
+                let name = format!("user{i:02}");
+                row(&name, i, true, 3000.0, 100, &[("x_a", 1.0)])
+            })
+            .collect();
+        rows.push(row("fake_top", 1, true, 3000.0, 100, &[("x_a", 1.0)]));
+        let json = standings(true, &[("A", "x_a")], rows);
+        assert_same_as_sidebar(&json, "x", &abc(), &["fake_top", "user02"]);
+        let table = follow_table(&json, None, "x", &abc(), &follow_list(&["fake_top"])).unwrap();
+        assert_eq!(table.rows[0].performance, Some(2400));
+    }
+
+    // S3-08：Rated 内の順位が同じ人の計算は 1 回だけ（同じ順位の 2 人で、覚えた値は 1 つ）
+    #[test]
+    fn reuses_performance_of_the_same_rated_rank() {
+        let standings = parse(&standings(true, &TASKS, sample_rows())).unwrap();
+        let info = abc();
+        let mut predictor = Predictor::new(&standings, "abc999", &info);
+        assert_eq!(predictor.aperfs.len(), 51);
+        let follow = follow_list(&["user25", "user01"]);
+        let table = follow_parsed(&standings, Some(ME), &follow, &mut predictor);
+        assert!(table.rows.iter().all(|row| row.performance.is_some()));
+        // user01（1 位）と、同じ 25 位の ME・user25
+        assert_eq!(predictor.known.len(), 2);
+    }
+
+    // S3-03：Unrated の参加は、Rated の人の中に入れたときの順位で計算し、rated が false
+    #[test]
+    fn follows_performance_of_unrated_participants() {
+        let mut rows: Vec<Value> = (1..=20u32)
+            .map(|i| {
+                let name = format!("user{i:02}");
+                row(&name, i, true, 1500.0, 100, &[("x_a", 1.0)])
+            })
+            .collect();
+        rows.push(row("fake_guest", 10, false, 2500.0, 30, &[("x_a", 1.0)]));
+        let json = standings(true, &[("A", "x_a")], rows);
+        let follow = follow_list(&["fake_guest", "user01"]);
+        let table = follow_table(&json, None, "x", &abc(), &follow).unwrap();
+        assert_eq!(names(&table), ["user01", "fake_guest"]);
+        assert!(table.rows[0].rated && !table.rows[1].rated);
+        assert_eq!(table.rows[1].performance, Some(1500));
+    }
+
+    // S3-04：提出のない人・順位表にいない人には出さない。Rated の人が 1 人もいなければ、だれにも出さない
+    #[test]
+    fn follows_no_performance_without_submissions() {
+        let mut rows = sample_rows();
+        rows.push(row("fake_idle", 70, true, 1500.0, 100, &[]));
+        let json = standings(true, &TASKS, rows);
+        let follow = follow_list(&["fake_idle", "fake_none", "user01"]);
+        let table = follow_table(&json, None, "abc999", &abc(), &follow).unwrap();
+        assert_eq!(names(&table), ["user01", "fake_idle", "fake_none"]);
+        assert!(table.rows[0].performance.is_some());
+        assert_eq!(table.rows[1].performance, None);
+        assert_eq!(table.rows[2].performance, None);
+        let rows = vec![row("fake_guest", 1, false, 1500.0, 100, &[("x_a", 1.0)])];
+        let json = standings(true, &[("A", "x_a")], rows);
+        let follow = follow_list(&["fake_guest"]);
+        let table = follow_table(&json, None, "x", &abc(), &follow).unwrap();
+        assert!(table.rows[0].submitted);
+        assert_eq!(table.rows[0].performance, None);
+        assert_eq!(table.performance_note, None);
+    }
+
+    // S3-05：予想 perf を出さないコンテストでは、予想 diff を外した理由の文。サイドバーの文は変わらない。順位は出す
+    #[test]
+    fn follows_the_reason_without_performance() {
+        let json = standings(true, &TASKS, sample_rows());
+        let cases = [
+            (
+                "abc999",
+                info(RatedRange::Unrated, AFTER),
+                "Rated でないコンテストなので、",
+            ),
+            (
+                "abc999",
+                info(RatedRange::Unknown, AFTER),
+                "Rated の範囲が分からないので、",
+            ),
+            (
+                "ahc999",
+                info(RatedRange::Rated { upper: None }, AFTER),
+                "AHC（ヒューリスティック）なので、",
+            ),
+        ];
+        let follow = follow_list(&["user01"]);
+        for (contest, info, reason) in cases {
+            let (summary, table) =
+                summarize_with_follow(&json, Some(ME), contest, &info, &follow).unwrap();
+            assert_eq!(
+                summary.note,
+                Some(format!("{reason}予想 perf と予想 diff は出しません"))
+            );
+            assert_eq!(
+                table.performance_note,
+                Some(format!("{reason}予想 perf は出しません"))
+            );
+            assert!(table.rows.iter().all(|row| row.performance.is_none()));
+            assert_eq!(table.rows[0].rank, Some(1));
         }
     }
 }

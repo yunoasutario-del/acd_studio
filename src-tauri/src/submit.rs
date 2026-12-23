@@ -2464,7 +2464,8 @@ pub enum StandingsOutcome {
     // follow は、同じ順位表から作った「追跡」の表（Phase 31。AC31-03。自分の行には自分の ID が入る。13 章の決めたこと 3）
     Read {
         summary: StandingsSummary,
-        follow: FollowTable,
+        // Box は、StatusOutcome が大きくなりすぎないため（画面に渡す形は同じ）
+        follow: Box<FollowTable>,
         read_at_ms: u64,
     },
     // コンテストが始まる前なので、読まなかった
@@ -2828,7 +2829,7 @@ fn read_standings(
     let (summary, follow) = standings::summarize_with_follow(&body, user, contest, &info, follow)?;
     Ok(StandingsOutcome::Read {
         summary,
-        follow,
+        follow: Box::new(follow),
         read_at_ms: now_ms(),
     })
 }
@@ -2859,11 +2860,12 @@ pub fn contest_standings(
         Ok(false) => return FollowOutcome::NotLoggedIn,
         Err(message) => return failed(message),
     }
-    match started_top(remote, contest, tops) {
-        Ok(Some(_)) => {}
+    // トップの Rated の範囲・開始の時刻は、予想 perf に使う（小さな作業 3。読む回数は増えない）
+    let info = match started_top(remote, contest, tops) {
+        Ok(Some(info)) => info,
         Ok(None) => return FollowOutcome::NotStarted,
         Err(message) => return failed(message),
-    }
+    };
     let me = match me() {
         Ok(me) => me,
         Err(message) => return failed(message),
@@ -2872,7 +2874,7 @@ pub fn contest_standings(
         Ok(body) => body,
         Err(message) => return failed(message),
     };
-    match standings::follow_table(&body, me.as_deref(), follow) {
+    match standings::follow_table(&body, me.as_deref(), contest, &info, follow) {
         Ok(table) => FollowOutcome::Read {
             table,
             read_at_ms: now_ms(),
@@ -6273,6 +6275,65 @@ mod tests {
                 assert!(!request.head.contains(name), "{}", request.head);
             }
         }
+    }
+
+    // S3-01・S3-02・S3-06（小さな作業 3）：「更新」とサイドバーの読みで、追跡の表が予想 perf も同じになる。
+    // 自分の行はサイドバーの予想 perf と同じ。読む先と回数は、予想 perf を出す前と同じ
+    #[test]
+    fn both_reads_give_the_same_follow_performance() {
+        let dir = status_app_dir("follow-perf");
+        let keychain = TestKeychain::new("follow-perf");
+        keychain.0.save("session").unwrap();
+        let now = now_secs();
+        let json = standings_json();
+        let (base, seen) = fake(Arc::new(move |request: &Request, _| {
+            match request.target.as_str() {
+                "/contests/x/submissions/me?page=1" => ok(&mine_with_user(STANDINGS_ME)),
+                "/contests/x?lang=ja" => ok(&rated_top(now - 7200, now - 600, " ~ 1999")),
+                "/contests/x/standings/json" => ok(&json),
+                _ => not_found(),
+            }
+        }));
+        let remote = remote(&keychain, &base);
+        let follow = vec!["user03".to_string(), "fake_none".to_string()];
+        let outcome = contest_standings(&remote, "x", &TopCache::default(), &follow, || {
+            Ok(Some(STANDINGS_ME.to_string()))
+        });
+        let FollowOutcome::Read { table: updated, .. } = outcome else {
+            panic!("読めるはず：{outcome:?}");
+        };
+        assert_eq!(
+            targets(&seen),
+            ["/contests/x?lang=ja", "/contests/x/standings/json"]
+        );
+        seen.lock().unwrap().clear();
+        let StatusOutcome::Read { status } =
+            contest_overview(&remote, &dir, "x", &TopCache::default(), &follow)
+        else {
+            panic!("読めるはず");
+        };
+        let Some(StandingsOutcome::Read {
+            summary,
+            follow: table,
+            ..
+        }) = status.standings
+        else {
+            panic!("順位表も読めるはず");
+        };
+        assert_eq!(
+            targets(&seen),
+            [
+                "/contests/x/submissions/me?page=1",
+                "/contests/x?lang=ja",
+                "/contests/x/standings/json"
+            ]
+        );
+        assert_eq!(updated, *table);
+        assert!(table.rows[0].performance.is_some());
+        assert!(table.rows[1].me && summary.performance.is_some());
+        assert_eq!(table.rows[1].performance, summary.performance);
+        assert_eq!(table.rows[2].performance, None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // AC31-06：始まる前は順位表を読まず、自分の ID も確かめない（トップは 1 回だけ読む）

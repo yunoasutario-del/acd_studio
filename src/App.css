@@ -20,35 +20,34 @@ body {
 
 /*
  * 原典 §4.1 の 7 領域（D-043）
- * 列：アクティビティバー｜サイドバー（ファイル一覧など。D-182）｜中央列（エディタ・下部パネル）｜右列（問題文・右下パネル）
- * 中央列と右列の上にボタンゾーンを置く。中央列と右列は、それぞれ別に上下に分ける
+ * 列：アクティビティバー｜サイドバー（ファイル一覧など。D-182）｜作業の場所（エディタ・問題文・下部パネル・右下パネル）
+ * 作業の場所の上にボタンゾーンを置く
  */
 .app {
   display: grid;
   /* 列の幅は App.tsx で指定する（ドラッグで変わるため） */
   grid-template-rows: var(--toolbar-height) minmax(0, 1fr);
   grid-template-areas:
-    "activitybar sidebar split-sidebar toolbar toolbar toolbar"
-    "activitybar sidebar split-sidebar center split-right right";
+    "activitybar sidebar split-sidebar toolbar"
+    "activitybar sidebar split-sidebar work";
   box-sizing: border-box;
   height: 100%;
   /* OS のタイトルバーとの境界線（ユーザーの意見、2026-10-16） */
   border-top: 1px solid var(--border);
 }
 
-.center-column,
-.right-column {
-  display: flex;
-  flex-direction: column;
+/* 中の部品と境目は、場所（上下左右）を App.tsx で指定する（layout/workArea.ts。小さな作業 3） */
+.work-area {
+  position: relative;
+  grid-area: work;
+  min-width: 0;
   min-height: 0;
 }
 
-.center-column {
-  grid-area: center;
-}
-
-.right-column {
-  grid-area: right;
+/* .splitter の position: relative（サイドバーの境目が使う）より強くするため、境目は名前でも指定する */
+.work-area > *,
+.work-area > .splitter {
+  position: absolute;
 }
 
 /*
@@ -93,8 +92,15 @@ body {
   grid-area: split-sidebar;
 }
 
-.splitter-right {
-  grid-area: split-right;
+/* 今の形にはない境目を、つかんでいる間だけ残す。離したら hidden になる */
+.splitter-held {
+  background: none;
+}
+
+/* 左の端の境目は、サイドバーの境目と重ならないように、つかめる範囲を右だけに広げる */
+.splitter-at-left::after {
+  left: 0;
+  right: -6px;
 }
 
 /* ドラッグ中は、ポインターがどこにあってもカーソルを保ち、文字を選択しない */
@@ -399,19 +405,6 @@ body.dragging-horizontal * {
   padding: 0 12px;
   background: var(--bg-toolbar);
   border-bottom: 1px solid var(--border);
-}
-
-/*
- * 上下に分けたペイン。高さの比（flex-grow）は App.tsx で指定する。
- * 初期値は中央列 7:3、右列 5:3（layout/sizes.ts）
- */
-.editor,
-.bottom-panel,
-.problem,
-.bottom-right-panel {
-  flex-shrink: 1;
-  flex-basis: 0;
-  min-height: 0;
 }
 
 /* ファイル一覧（作業 4） */
