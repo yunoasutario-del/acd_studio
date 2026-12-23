@@ -64,6 +64,8 @@ export type Finish =
       // 解答の実行時間のうち最長（止めた回は含めない）
       maxElapsedMs: number | null;
     }
+  // 計算量を測った（Phase 43）。段ごとの結果は complexityStep で届く
+  | ({ kind: "measured" } & ComplexitySummary)
   // デバッグをした（Phase 5。D-146）。exitCode はプログラムの終了コード（届かなかったら null）、stopped は停止の操作で止めた
   | { kind: "debugged"; exitCode: number | null; stopped: boolean; label?: string | null }
   // AtCoder に提出した（Phase 6。D-148 §2.8。実行履歴だけに出る）。verdict・score は判定が決まったら入る、
@@ -78,6 +80,41 @@ export type Finish =
       error: string | null;
     }
   | { kind: "ran"; outcome: RunOutcome; elapsedMs: number; outputLeftOpen: boolean };
+
+// 計算量の 1 つの段（Phase 43。Rust 側は complexity.rs）。割合は 1 / denominator
+export type ComplexityStep = {
+  denominator: number;
+  inputBytes: number | null;
+  // 終わりまで動いた回数
+  runs: number;
+  minMs: number | null;
+  maxMs: number | null;
+  memoryKib: number | null;
+  // 前の段と同じ入力なので、動かさなかった
+  sameInput: boolean;
+  // この段で終わったときの理由
+  end: string | null;
+};
+
+// 計算量のまとめ
+export type ComplexitySummary = {
+  // 伸び方の指数と言葉。出せないときは null（理由は note）
+  exponent: number | null;
+  word: string | null;
+  // 伸び方に使った段の分母
+  used: number[];
+  startupMs: number | null;
+  note: string | null;
+  // 割合 1 の大きさでの時間。estimated なら見積もり
+  fullMs: number | null;
+  estimated: boolean;
+  // 測れたいちばん大きい段のメモリと、その分母
+  memoryKib: number | null;
+  memoryDenominator: number | null;
+  // 制限と、問題の値か（そうでなければ compare.json の値）
+  limits: { timeMs: number; timeFromProblem: boolean; memoryMib: number; memoryFromProblem: boolean };
+  interrupted: boolean;
+};
 
 // ランダムテストで見つかった失敗（Phase 4b 作業 3。D-143）
 export type RandomFailure = {
@@ -139,6 +176,9 @@ export type RunEvent =
   | { type: "case"; result: CaseResult }
   // ランダムテストの index 回目（1 から）を始めた。seed は生成器に渡す値（D-143）
   | { type: "randomProgress"; index: number; total: number; seed: number }
+  // 計算量（Phase 43）：割合 1 / denominator の run 回目を始めた。run が 0 なら入力を作っている
+  | { type: "complexityProgress"; denominator: number; run: number; runs: number }
+  | { type: "complexityStep"; step: ComplexityStep }
   // デバッグの知らせ（Phase 5。D-146）
   | { type: "debug"; event: DebugEvent }
   | { type: "finished"; finish: Finish };
@@ -174,6 +214,13 @@ export function startRandom(target: Target, onEvent: (event: RunEvent) => void):
   const channel = new Channel<RunEvent>();
   channel.onmessage = onEvent;
   return invoke<void>("start_random", { target, onEvent: channel });
+}
+
+// 計算量を測り始める（Phase 43）。終わるまで返らない。経過は onEvent で受け取る
+export function startComplexity(target: Target, onEvent: (event: RunEvent) => void): Promise<void> {
+  const channel = new Channel<RunEvent>();
+  channel.onmessage = onEvent;
+  return invoke<void>("start_complexity", { target, onEvent: channel });
 }
 
 // 実行中の処理を止める
