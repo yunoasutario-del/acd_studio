@@ -36,6 +36,7 @@ use crate::rust_library;
 use crate::sanitize::sanitize_statement;
 use crate::scaffold::{self, ContestCreated, ProblemCreated, ScaffoldControl, ScaffoldEvent};
 use crate::search;
+use crate::search_places::{AddedPlaces, PlaceKind, PlacesState, PlacesView};
 use crate::session::{self, Keychain, SessionState, SessionView};
 use crate::snippets;
 use crate::sources::{self, ReadOnlySource};
@@ -342,6 +343,71 @@ pub async fn undo_replace(
     })
     .await
     .map_err(|_| "元に戻せません".to_string())?
+}
+
+// 「ほかの探す場所」（Phase 44。F34）の一覧を使う。ある・ないをディスクで見るので、メインスレッドの外で動かす
+async fn with_places<T: Send + 'static>(
+    app: AppHandle,
+    work: impl FnOnce(&PlacesState, &Path, Option<&Path>) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    ensure_primary(&app)?;
+    let dir = app_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let home = toolchain::home_dir();
+        work(&app.state::<PlacesState>(), &dir, home.as_deref())
+    })
+    .await
+    .map_err(|_| "ほかの探す場所の一覧を使えません".to_string())?
+}
+
+// 「ほかの探す場所」の一覧（番号・名前・~/ の形の場所）
+#[tauri::command]
+pub async fn search_places(app: AppHandle) -> Result<PlacesView, String> {
+    with_places(app, |places, dir, home| places.view(dir, home)).await
+}
+
+// OS の選ぶ画面を出し、選ばれたファイルかフォルダ（いくつでも）を「ほかの探す場所」に足す。キャンセルなら None。
+// 引数は種類だけ（open_workspace と同じく、WebView からパスを渡すことはできない）
+#[tauri::command]
+pub async fn add_search_places(
+    kind: PlaceKind,
+    app: AppHandle,
+) -> Result<Option<AddedPlaces>, String> {
+    let dialog = app.dialog().file();
+    let picked = match kind {
+        PlaceKind::File => dialog.blocking_pick_files(),
+        PlaceKind::Folder => dialog.blocking_pick_folders(),
+    };
+    let Some(picked) = picked else {
+        return Ok(None);
+    };
+    let picked = picked
+        .into_iter()
+        .map(|path| path.into_path())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| "選んだ場所を使えません".to_string())?;
+    with_places(app, move |places, dir, home| places.add(dir, home, &picked))
+        .await
+        .map(Some)
+}
+
+// 「ほかの探す場所」の入・切を変える
+#[tauri::command]
+pub async fn set_search_place_enabled(
+    id: u64,
+    enabled: bool,
+    app: AppHandle,
+) -> Result<PlacesView, String> {
+    with_places(app, move |places, dir, home| {
+        places.set_enabled(dir, home, id, enabled)
+    })
+    .await
+}
+
+// 「ほかの探す場所」の一覧から外す（本物のファイルには触らない）
+#[tauri::command]
+pub async fn remove_search_place(id: u64, app: AppHandle) -> Result<PlacesView, String> {
+    with_places(app, move |places, dir, home| places.remove(dir, home, id)).await
 }
 
 // ファイルを UTF-8 の文字列として返す（workspace::read_text）

@@ -32,6 +32,7 @@ mod rust_library;
 mod sanitize;
 mod scaffold;
 mod search;
+mod search_places;
 mod session;
 mod snippets;
 mod sources;
@@ -114,6 +115,7 @@ pub fn run() {
         .manage(reserve::ReserveControl::default())
         .manage(commands::SettingsStamp::default())
         .manage(search::SearchControl::default())
+        .manage(search_places::PlacesState::default())
         .manage(commands::SnippetsStamp::default())
         // メニュー（D-083）
         .menu(menu::build)
@@ -185,6 +187,10 @@ pub fn run() {
             commands::search_workspace,
             commands::replace_in_workspace,
             commands::undo_replace,
+            commands::search_places,
+            commands::add_search_places,
+            commands::set_search_place_enabled,
+            commands::remove_search_place,
             commands::reload_snippets,
             commands::open_snippets_file,
             commands::import_vscode_snippets,

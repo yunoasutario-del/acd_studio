@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-search-place-enabled"
+description = "Enables the set_search_place_enabled command without any pre-configured scope."
+commands.allow = ["set_search_place_enabled"]
+
+[[permission]]
+identifier = "deny-set-search-place-enabled"
+description = "Denies the set_search_place_enabled command without any pre-configured scope."
+commands.deny = ["set_search_place_enabled"]

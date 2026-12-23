@@ -83,6 +83,11 @@ fn display_location(real: &Path, home: Option<&Path>) -> String {
     }
 }
 
+// canonicalize 済みの場所を、画面に出す形にする（ホームの中なら ~/ で始める）。検索の「ほかの探す場所」でも使う（Phase 44）
+pub(crate) fn shown_location(real: &Path, home: Option<&Path>) -> String {
+    display_location(real, home)
+}
+
 // roots は Rust の場所（.rs だけ）、cpp_roots は C++ のヘッダーの場所、python_roots は Python の場所
 // （.py・.pyi だけ）。どれも canonicalize 済み
 fn read_from(
