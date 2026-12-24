@@ -14,20 +14,23 @@ import { isCppPath, isPythonPath } from "./language";
 import { createEditorState } from "./Editor";
 import { fromFileContent, toFileContent, type TextFormat } from "./fileText";
 import { notifySaved } from "./lsp";
+import { needsFreshText, placeKey } from "./readOnlyKey";
+import { readSearchPlaceFile } from "../ipc/search";
 
 // 編集が止まってから自動保存するまでの待ち時間（D-037。値はユーザーの判断、2026-10-16）
 export const AUTOSAVE_DELAY_MS = 1000;
 
 // エディタのタブ（作業 4b）
 export type Tab = {
-  // 作業領域のルートからの相対パス。読み取り専用のタブ（readOnly がある）は file: の URI
+  // 作業領域のルートからの相対パス。読み取り専用のタブ（readOnly がある）は file: の URI か、place:// の形（readOnlyKey.ts）
   path: string;
   format: TextFormat;
   dirty: boolean; // 未保存の変更があるか
   stamp: Stamp; // 最後に読み込んだ・保存したときの更新日時と大きさ（作業 5）
   // 作業領域の外の標準ライブラリ・依存クレートのソース（Phase 3b-2 作業 5。D-133）。編集・保存・自動保存・外部での変更の確認をしない。
   // location は画面に出す場所
-  readOnly?: { location: string };
+  // place は、検索の「ほかの探す場所」のファイル（Phase 44。F34）
+  readOnly?: { location: string; place?: boolean };
 };
 
 function baseName(path: string) {
@@ -146,6 +149,34 @@ export function useTabs(onError: (message: string) => void) {
       return null;
     } catch (e) {
       return String(e);
+    }
+  }
+
+  // 検索の「ほかの探す場所」のファイルを、読み取り専用のタブで開く（Phase 44。F34 の 6）。開けたらタブのキーを返す。
+  // 開いていても毎回読み直し、中身が変わっていたら入れ替える（外で変わったあとに、当たりの行がずれないように）
+  async function openPlaceFile(id: number, path: string): Promise<string | null> {
+    const key = placeKey(id, path);
+    try {
+      const { content, location } = await readSearchPlaceFile(id, path);
+      const { text } = fromFileContent(content);
+      const shown = states.current.get(key);
+      if (needsFreshText(shown ? shown.doc.toString() : null, text)) {
+        states.current.set(key, createEditorState(text, { readOnly: true, path: key }));
+      }
+      const tab: Tab = {
+        path: key,
+        format: { crlf: false, bom: false },
+        dirty: false,
+        stamp: { modified: "0", size: 0 },
+        readOnly: { location, place: true },
+      };
+      // 開いているタブを入れ替えたときも、描き直してエディタに出す
+      commit(find(key) ? tabsRef.current.map((each) => (each.path === key ? tab : each)) : [...tabsRef.current, tab]);
+      activate(key);
+      return key;
+    } catch (e) {
+      onError(String(e));
+      return null;
     }
   }
 
@@ -389,6 +420,7 @@ export function useTabs(onError: (message: string) => void) {
     setActivePath: activate,
     open,
     openReadOnly,
+    openPlaceFile,
     reload,
     update,
     save,

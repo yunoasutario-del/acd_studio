@@ -1,29 +1,48 @@
 // サイドバーの「検索」（Phase 12 作業 2。D-183）。作業領域のファイルを 1 行ずつ探す（Rust 側の search_workspace）。
 // 入力を止めて 300 ms で探す（Enter ならすぐ）。結果はファイルごとにまとめ、押すとその場所へ移る。
 // 置換（Phase 12 作業 3。D-184）：「▸」で置換の欄を開き、すべて・ファイルごとに置き換える。直後の置換は元に戻せる
-import { useEffect, useRef, useState } from "react";
+// ほかの探す場所（Phase 44。F34）：開いているフォルダの結果を先に出し、そのあと、指定した場所を 1 つずつ探して、
+// 場所ごとのまとまりで足していく。場所のファイルは読み取り専用で開き、置換しない
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   replaceInWorkspace,
+  searchPlace,
+  searchPlaces,
   searchWorkspace,
   undoReplace,
   type FileMatches,
+  type LineMatch,
+  type PlaceResult,
+  type PlacesView,
+  type PlaceView,
   type SearchQuery,
   type SearchResult,
 } from "../ipc/search";
 import FileIcon from "./FileIcon";
-import { nextRun } from "./searchPlaces";
+import PlaceList from "./PlaceList";
+import {
+  canSearch,
+  createLoadOrder,
+  enabledKey,
+  fileKey,
+  groupKey,
+  nextRun,
+  placeNotes,
+} from "./searchPlaces";
 
 // 入力を止めてから探すまで
 const DEBOUNCE_MS = 300;
 
 type Props = {
-  // 開いている作業領域の名前。なければ探せない
+  // 開いている作業領域の名前。なければ、ほかの探す場所だけを探せる
   workspaceName: string | null;
   // ⇧⌘F・アクティビティバーで出したとき（seq が増える）。text があれば、それを探す文字にする（エディタで選んでいた文字）
   request: { seq: number; text: string | null };
   // 探す前に呼ぶ（未保存のタブを保存する。検索はディスクの中身を見る）
   onBeforeSearch: () => Promise<void>;
   onOpenMatch: (path: string, line: number, column: number) => void;
+  // ほかの探す場所の当たり（場所の番号と、場所からの相対パス）
+  onOpenPlaceMatch: (id: number, path: string, line: number, column: number) => void;
   // 置換・元に戻すで書き換えたファイル（開いているタブを読み直す）
   onReplaced: (paths: string[]) => Promise<void>;
 };
@@ -36,7 +55,66 @@ function listFiles(paths: string[]): string {
   return paths.length > LISTED_FILES ? `${shown} ほか ${paths.length - LISTED_FILES} 個` : shown;
 }
 
-function SearchView({ workspaceName, request, onBeforeSearch, onOpenMatch, onReplaced }: Props) {
+// 1 つのファイルの当たり（開いているフォルダと、ほかの探す場所で同じ見た目）
+function MatchedFile(props: {
+  path: string;
+  matches: LineMatch[];
+  open: boolean;
+  onToggle: () => void;
+  onOpen: (match: LineMatch) => void;
+  // ファイルの行の右端に置くもの（「置換」のボタン）
+  action?: ReactNode;
+}) {
+  const { path, matches, open } = props;
+  const slash = path.lastIndexOf("/");
+  const name = path.slice(slash + 1);
+  const dir = slash >= 0 ? path.slice(0, slash) : "";
+  return (
+    <div className="search-file">
+      <div className="search-file-row">
+        <button
+          type="button"
+          className="search-file-header"
+          title={path}
+          aria-expanded={open}
+          onClick={props.onToggle}
+        >
+          <span className="search-twisty" aria-hidden="true">
+            {open ? "▾" : "▸"}
+          </span>
+          <FileIcon name={name} isDir={false} open={false} />
+          <span className="search-file-name">{name}</span>
+          <span className="search-file-dir">{dir}</span>
+          <span className="search-count">{matches.length}</span>
+        </button>
+        {props.action}
+      </div>
+      {open &&
+        matches.map((match) => (
+          <button
+            key={`${match.line}:${match.column}`}
+            type="button"
+            className="search-match"
+            title={`${path}:${match.line}:${match.column}`}
+            onClick={() => props.onOpen(match)}
+          >
+            {match.preview.slice(0, match.start)}
+            <mark className="search-hit">{match.preview.slice(match.start, match.end)}</mark>
+            {match.preview.slice(match.end)}
+          </button>
+        ))}
+    </div>
+  );
+}
+
+function SearchView({
+  workspaceName,
+  request,
+  onBeforeSearch,
+  onOpenMatch,
+  onOpenPlaceMatch,
+  onReplaced,
+}: Props) {
   const [pattern, setPattern] = useState("");
   const [caseSensitive, setCaseSensitive] = useState(false);
   const [wholeWord, setWholeWord] = useState(false);
@@ -44,7 +122,14 @@ function SearchView({ workspaceName, request, onBeforeSearch, onOpenMatch, onRep
   const [result, setResult] = useState<SearchResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [searching, setSearching] = useState(false);
-  // 閉じたファイルのまとまり
+  // ほかの探す場所の一覧（読み込む前は null）と、その結果（探し終えた順）・今探している場所・探せなかったわけ
+  const [placesView, setPlacesView] = useState<PlacesView | null>(null);
+  const [placeResults, setPlaceResults] = useState<PlaceResult[]>([]);
+  const [placeSearching, setPlaceSearching] = useState<number | null>(null);
+  const [placeError, setPlaceError] = useState<string | null>(null);
+  const [loadOrder] = useState(createLoadOrder);
+  const places = placesView?.places ?? [];
+  // 閉じたファイル・場所のまとまり（searchPlaces.ts の fileKey・groupKey）
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   // 置換の欄を開いている・置換の文・置換と元に戻すの知らせ・直前の置換を元に戻せる・置換か元に戻すの途中
   const [showReplace, setShowReplace] = useState(false);
@@ -71,14 +156,40 @@ function SearchView({ workspaceName, request, onBeforeSearch, onOpenMatch, onRep
     inputRef.current?.select();
   }, [request.seq]);
 
+  // 一覧を読み直す（この画面ができたとき・一覧を開いたとき・なくなった場所か戻った場所が見つかったとき）。
+  // 待つ間に入切・足す・外すで一覧が変わっていたら、届いたのは古い一覧かもしれないので使わない
+  async function loadPlaces() {
+    const ticket = loadOrder.start();
+    try {
+      const view = await searchPlaces();
+      if (loadOrder.isLatest(ticket)) {
+        setPlacesView(view);
+      }
+    } catch (e) {
+      if (loadOrder.isLatest(ticket)) {
+        setPlaceError(String(e));
+      }
+    }
+  }
+  useEffect(() => {
+    void loadPlaces();
+  }, []);
+
+  function changePlaces(view: PlacesView) {
+    loadOrder.changed();
+    setPlacesView(view);
+  }
+
   async function run() {
     if (timer.current !== null) {
       clearTimeout(timer.current);
       timer.current = null;
     }
     const seq = ++searchSeq.current;
-    if (pattern === "" || !workspaceName) {
+    setPlaceSearching(null);
+    if (pattern === "" || !canSearch(workspaceName, places)) {
       setResult(null);
+      setPlaceResults([]);
       setError(null);
       setSearching(false);
       return;
@@ -91,22 +202,58 @@ function SearchView({ workspaceName, request, onBeforeSearch, onOpenMatch, onRep
         return;
       }
       const query = { pattern, caseSensitive, wholeWord, regex };
-      const found = await searchWorkspace(query, nextRun(Date.now()));
-      if (seq !== searchSeq.current || found.cancelled) {
+      const number = nextRun(Date.now());
+      const found = workspaceName ? await searchWorkspace(query, number) : null;
+      if (seq !== searchSeq.current || found?.cancelled) {
         return;
       }
       resultQuery.current = query;
       setResult(found);
+      setPlaceResults([]);
+      setPlaceError(null);
       setError(null);
       setCollapsed(new Set());
+      // 場所は遅いことがあるので、待たない（開いているフォルダの結果と置換は、先に使える）
+      void runPlaces(query, number, seq);
     } catch (e) {
       if (seq === searchSeq.current) {
         setResult(null);
+        setPlaceResults([]);
         setError(String(e));
       }
     } finally {
       if (seq === searchSeq.current) {
         setSearching(false);
+      }
+    }
+  }
+
+  // 入の場所を、一覧の順に 1 つずつ探して、結果を足していく。number は、開いているフォルダの検索と同じ番号。
+  // 新しい検索が始まっていたら、次の場所を探さずにやめる
+  async function runPlaces(query: SearchQuery, number: number, seq: number) {
+    // 一覧の「見つかりません」の印が、探した結果と違っていたか
+    let stale = false;
+    try {
+      for (const place of places.filter((each) => each.enabled)) {
+        setPlaceSearching(place.id);
+        const found = await searchPlace(place.id, query, number);
+        if (seq !== searchSeq.current || found.cancelled) {
+          return;
+        }
+        setPlaceResults((current) => [...current, found]);
+        // 上限で探していない場所は、あるかどうかを見ていない
+        stale ||= found.status !== "notSearched" && (found.status === "missing") !== place.missing;
+      }
+      if (stale) {
+        await loadPlaces();
+      }
+    } catch (e) {
+      if (seq === searchSeq.current) {
+        setPlaceError(String(e));
+      }
+    } finally {
+      if (seq === searchSeq.current) {
+        setPlaceSearching(null);
       }
     }
   }
@@ -123,7 +270,7 @@ function SearchView({ workspaceName, request, onBeforeSearch, onOpenMatch, onRep
         clearTimeout(timer.current);
       }
     };
-  }, [pattern, caseSensitive, wholeWord, regex, workspaceName]);
+  }, [pattern, caseSensitive, wholeWord, regex, workspaceName, enabledKey(places)]);
 
   // 置き換える（files は今の結果のうち、置き換えるファイル）。確認のダイアログは Rust 側が出す
   async function replace(files: FileMatches[]) {
@@ -195,13 +342,14 @@ function SearchView({ workspaceName, request, onBeforeSearch, onOpenMatch, onRep
     }
   }
 
-  function toggleFile(path: string) {
+  // たたむ・開く（key は fileKey か groupKey）
+  function toggle(key: string) {
     setCollapsed((current) => {
       const next = new Set(current);
-      if (next.has(path)) {
-        next.delete(path);
+      if (next.has(key)) {
+        next.delete(key);
       } else {
-        next.add(path);
+        next.add(key);
       }
       return next;
     });
@@ -214,7 +362,7 @@ function SearchView({ workspaceName, request, onBeforeSearch, onOpenMatch, onRep
   ];
 
   let summary: string | null = null;
-  if (!workspaceName) {
+  if (!canSearch(workspaceName, places)) {
     summary = "フォルダを開くと、検索できます";
   } else if (searching) {
     summary = "探しています…";
@@ -229,6 +377,62 @@ function SearchView({ workspaceName, request, onBeforeSearch, onOpenMatch, onRep
       parts.push(`読まなかったファイル：${result.skipped}（1 MB より大きい・文字のファイルでないなど）`);
     }
     summary = parts.join("。");
+    // 場所のまとまりと並ぶときは、どこの数かを付ける
+    if (places.some((place) => place.enabled)) {
+      summary = `開いているフォルダ：${summary}`;
+    }
+  }
+
+  // 場所のまとまり（探し終えた場所と、今探している場所）
+  function placeGroup(place: PlaceView) {
+    const found = placeResults.find((each) => each.id === place.id);
+    if (!found && placeSearching !== place.id) {
+      return null;
+    }
+    const open = !collapsed.has(groupKey(place.id));
+    return (
+      <div key={groupKey(place.id)} className="search-place-group">
+        <button
+          type="button"
+          className="search-file-header search-place-header"
+          title={place.location}
+          aria-expanded={open}
+          onClick={() => toggle(groupKey(place.id))}
+        >
+          <span className="search-twisty" aria-hidden="true">
+            {open ? "▾" : "▸"}
+          </span>
+          <span className="search-place-name">{place.name}</span>
+          <span className="search-file-dir">{place.location}</span>
+          {found && found.status === "searched" && <span className="search-count">{found.total}</span>}
+        </button>
+        {!found && <div className="search-summary">探しています…</div>}
+        {found &&
+          placeNotes(found, places).map((note) => (
+            <div key={note} className="search-summary">
+              {note}
+            </div>
+          ))}
+        {open &&
+          found?.files.map((file) => {
+            const key = fileKey(place.id, file.placePath);
+            return (
+              <MatchedFile
+                key={key}
+                path={file.placePath}
+                matches={file.matches}
+                open={!collapsed.has(key)}
+                onToggle={() => toggle(key)}
+                onOpen={(match) =>
+                  file.workspacePath !== null
+                    ? onOpenMatch(file.workspacePath, match.line, match.column)
+                    : onOpenPlaceMatch(place.id, file.placePath, match.line, match.column)
+                }
+              />
+            );
+          })}
+      </div>
+    );
   }
 
   return (
@@ -303,6 +507,12 @@ function SearchView({ workspaceName, request, onBeforeSearch, onOpenMatch, onRep
       )}
       </div>
       </div>
+      <PlaceList
+        view={placesView}
+        onChange={changePlaces}
+        onOpen={() => void loadPlaces()}
+        replacing={showReplace}
+      />
       {(notice || canUndo) && (
         <div className="search-summary search-notice">
           {notice}
@@ -319,32 +529,25 @@ function SearchView({ workspaceName, request, onBeforeSearch, onOpenMatch, onRep
         </div>
       )}
       {!error && summary && <div className="search-summary">{summary}</div>}
-      {result && !error && (
+      {placeError && (
+        <div className="search-summary search-error" role="alert">
+          {placeError}
+        </div>
+      )}
+      {(result || placeResults.length > 0 || placeSearching !== null) && !error && (
         <div className="search-results">
-          {result.files.map((file) => {
-            const slash = file.path.lastIndexOf("/");
-            const name = file.path.slice(slash + 1);
-            const dir = slash >= 0 ? file.path.slice(0, slash) : "";
-            const open = !collapsed.has(file.path);
+          {result?.files.map((file) => {
+            const key = fileKey(null, file.path);
             return (
-              <div key={file.path} className="search-file">
-                <div className="search-file-row">
-                  <button
-                    type="button"
-                    className="search-file-header"
-                    title={file.path}
-                    aria-expanded={open}
-                    onClick={() => toggleFile(file.path)}
-                  >
-                    <span className="search-twisty" aria-hidden="true">
-                      {open ? "▾" : "▸"}
-                    </span>
-                    <FileIcon name={name} isDir={false} open={false} />
-                    <span className="search-file-name">{name}</span>
-                    <span className="search-file-dir">{dir}</span>
-                    <span className="search-count">{file.matches.length}</span>
-                  </button>
-                  {showReplace && (
+              <MatchedFile
+                key={key}
+                path={file.path}
+                matches={file.matches}
+                open={!collapsed.has(key)}
+                onToggle={() => toggle(key)}
+                onOpen={(match) => onOpenMatch(file.path, match.line, match.column)}
+                action={
+                  showReplace && (
                     <button
                       type="button"
                       className="search-file-replace"
@@ -354,25 +557,12 @@ function SearchView({ workspaceName, request, onBeforeSearch, onOpenMatch, onRep
                     >
                       置換
                     </button>
-                  )}
-                </div>
-                {open &&
-                  file.matches.map((match) => (
-                    <button
-                      key={`${match.line}:${match.column}`}
-                      type="button"
-                      className="search-match"
-                      title={`${file.path}:${match.line}:${match.column}`}
-                      onClick={() => onOpenMatch(file.path, match.line, match.column)}
-                    >
-                      {match.preview.slice(0, match.start)}
-                      <mark className="search-hit">{match.preview.slice(match.start, match.end)}</mark>
-                      {match.preview.slice(match.end)}
-                    </button>
-                  ))}
-              </div>
+                  )
+                }
+              />
             );
           })}
+          {places.filter((place) => place.enabled).map(placeGroup)}
         </div>
       )}
     </div>
