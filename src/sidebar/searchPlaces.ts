@@ -1,6 +1,6 @@
 // 検索の番号と、「ほかの探す場所」（Phase 44。F34。docs/windows-features-plan.md 28 章）の出し方の計算。
 // 画面（React）に依らないものだけを置く（テストは tests/searchPlaces.test.ts）
-import type { AddedPlaces, PlaceResult, PlaceView } from "../ipc/search";
+import type { AddedPlaces, PlaceResult, PlaceView, SearchQuery } from "../ipc/search";
 
 // Rust 側（search.rs の MAX_MATCHES・search_places.rs の LIMITS）と同じ値
 const MAX_MATCHES = 2000;
@@ -116,4 +116,63 @@ export function createLoadOrder() {
     },
     isLatest: (ticket: number) => ticket === latest,
   };
+}
+
+// 画面に出している、場所 1 つの結果。old は、新しい検索の結果がまだ来ていない「前の結果」。
+// notes は、結果が来たときの一覧で作った文（探し直しの間に、文だけが変わらないように、いっしょに持つ）
+export type ShownPlace = { result: PlaceResult; notes: string[]; old: boolean };
+
+// 新しい検索の始め。結果をいちど消すと、下の欄が縮んでまた伸び、揺れて見えるので、前の結果として残す。
+// 外した場所・切にした場所のものは残さない
+export function keepOld(shown: ShownPlace[], places: PlaceView[]): ShownPlace[] {
+  return shown
+    .filter(({ result }) => places.some((place) => place.enabled && place.id === result.id))
+    .map((each) => ({ ...each, old: true }));
+}
+
+// 新しい結果が来た場所を入れ替える（なければ足す）
+export function showResult(shown: ShownPlace[], result: PlaceResult, notes: string[]): ShownPlace[] {
+  return [...shown.filter((each) => each.result.id !== result.id), { result, notes, old: false }];
+}
+
+// 場所の検索が終わった・失敗した：前の結果のままのものを消す（古い結果が残り続けないように）
+export function dropOld(shown: ShownPlace[]): ShownPlace[] {
+  return shown.filter((each) => !each.old);
+}
+
+// たたんだ所を、探し直してもそのままにするか。場所を入切・足す・外すで同じ条件を探し直すたびに開くと、下が動く。
+// 場所を足していなければ、検索のたびに全部開く（Phase 12 からの動き）
+export function keepsCollapsed(before: SearchQuery | null, query: SearchQuery, places: PlaceView[]): boolean {
+  return (
+    places.length > 0 &&
+    before !== null &&
+    before.pattern === query.pattern &&
+    before.caseSensitive === query.caseSensitive &&
+    before.wholeWord === query.wholeWord &&
+    before.regex === query.regex
+  );
+}
+
+// 結果が来た所（placeId は、開いているフォルダなら null）の、たたむ印を消す
+export function reopen(collapsed: Set<string>, placeId: number | null): Set<string> {
+  const files = fileKey(placeId, "");
+  return new Set(
+    [...collapsed].filter((key) => !key.startsWith(files) && (placeId === null || key !== groupKey(placeId))),
+  );
+}
+
+// 探している間、開いているフォルダのまとめの文をどうするか。
+// searching：「探しています…」にする。previous：前の文を薄く残す（行の数が変わらないように）。none：出さない
+export function whileSearching(
+  workspaceName: string | null,
+  hasResult: boolean,
+  places: PlaceView[],
+): "searching" | "previous" | "none" {
+  if (!places.some((place) => place.enabled)) {
+    return "searching";
+  }
+  if (workspaceName === null) {
+    return "none";
+  }
+  return hasResult ? "previous" : "searching";
 }

@@ -470,6 +470,32 @@ body.dragging-horizontal * {
   color: var(--fg-strong);
 }
 
+/* 探し直しの間の、前の結果。すぐ終わる検索でちらつかないように、少し待ってから薄くする（戻すときはすぐ） */
+.search-summary.old,
+.search-place-group.old .search-summary,
+.search-place-group.old .search-file,
+.search-place-group.old .search-place-header .search-count {
+  opacity: 0.5;
+  transition: opacity 0.1s 0.25s;
+}
+
+/* 見出しの中の「探しています…」。同じわけで、少し待ってから出す（それまでは幅も取らない） */
+.search-place-now {
+  flex: none;
+  max-width: 0;
+  overflow: hidden;
+  color: var(--fg-muted);
+  font-size: 12px;
+  animation: search-place-now 0s 0.25s forwards;
+}
+
+@keyframes search-place-now {
+  to {
+    max-width: 10em;
+    margin-left: 6px;
+  }
+}
+
 .search-hit {
   border-radius: 2px;
   background: var(--search-hit);

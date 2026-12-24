@@ -2,7 +2,8 @@
 // 入力を止めて 300 ms で探す（Enter ならすぐ）。結果はファイルごとにまとめ、押すとその場所へ移る。
 // 置換（Phase 12 作業 3。D-184）：「▸」で置換の欄を開き、すべて・ファイルごとに置き換える。直後の置換は元に戻せる
 // ほかの探す場所（Phase 44。F34）：開いているフォルダの結果を先に出し、そのあと、指定した場所を 1 つずつ探して、
-// 場所ごとのまとまりで足していく。場所のファイルは読み取り専用で開き、置換しない
+// 場所ごとのまとまりで足していく。場所のファイルは読み取り専用で開き、置換しない。
+// 探し直すときは、前の結果を薄く残し、新しい結果が来た場所から入れ替える（いちど消すと、下の欄が揺れて見える）
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   replaceInWorkspace,
@@ -12,7 +13,6 @@ import {
   undoReplace,
   type FileMatches,
   type LineMatch,
-  type PlaceResult,
   type PlacesView,
   type PlaceView,
   type SearchQuery,
@@ -23,11 +23,18 @@ import PlaceList from "./PlaceList";
 import {
   canSearch,
   createLoadOrder,
+  dropOld,
   enabledKey,
   fileKey,
   groupKey,
+  keepOld,
+  keepsCollapsed,
   nextRun,
   placeNotes,
+  reopen,
+  showResult,
+  whileSearching,
+  type ShownPlace,
 } from "./searchPlaces";
 
 // 入力を止めてから探すまで
@@ -122,9 +129,11 @@ function SearchView({
   const [result, setResult] = useState<SearchResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [searching, setSearching] = useState(false);
-  // ほかの探す場所の一覧（読み込む前は null）と、その結果（探し終えた順）・今探している場所・探せなかったわけ
+  // ほかの探す場所の一覧（読み込む前は null）と、読めなかったわけ
   const [placesView, setPlacesView] = useState<PlacesView | null>(null);
-  const [placeResults, setPlaceResults] = useState<PlaceResult[]>([]);
+  const [listError, setListError] = useState<string | null>(null);
+  // 場所の結果（前の結果も含む）・今探している場所・探せなかったわけ
+  const [shownPlaces, setShownPlaces] = useState<ShownPlace[]>([]);
   const [placeSearching, setPlaceSearching] = useState<number | null>(null);
   const [placeError, setPlaceError] = useState<string | null>(null);
   const [loadOrder] = useState(createLoadOrder);
@@ -164,10 +173,11 @@ function SearchView({
       const view = await searchPlaces();
       if (loadOrder.isLatest(ticket)) {
         setPlacesView(view);
+        setListError(null);
       }
     } catch (e) {
       if (loadOrder.isLatest(ticket)) {
-        setPlaceError(String(e));
+        setListError(String(e));
       }
     }
   }
@@ -178,6 +188,7 @@ function SearchView({
   function changePlaces(view: PlacesView) {
     loadOrder.changed();
     setPlacesView(view);
+    setListError(null);
   }
 
   async function run() {
@@ -189,12 +200,14 @@ function SearchView({
     setPlaceSearching(null);
     if (pattern === "" || !canSearch(workspaceName, places)) {
       setResult(null);
-      setPlaceResults([]);
+      setShownPlaces([]);
+      setPlaceError(null);
       setError(null);
       setSearching(false);
       return;
     }
     setSearching(true);
+    setShownPlaces((current) => keepOld(current, places));
     try {
       await onBeforeSearch();
       // 保存を待つ間に新しい検索が始まっていれば、古い方は始めない
@@ -204,21 +217,27 @@ function SearchView({
       const query = { pattern, caseSensitive, wholeWord, regex };
       const number = nextRun(Date.now());
       const found = workspaceName ? await searchWorkspace(query, number) : null;
-      if (seq !== searchSeq.current || found?.cancelled) {
+      if (seq !== searchSeq.current) {
         return;
       }
+      if (found?.cancelled) {
+        setShownPlaces(dropOld);
+        return;
+      }
+      const keeps = keepsCollapsed(resultQuery.current, query, places);
       resultQuery.current = query;
       setResult(found);
-      setPlaceResults([]);
-      setPlaceError(null);
       setError(null);
-      setCollapsed(new Set());
+      if (!keeps) {
+        setCollapsed((current) => reopen(current, null));
+      }
       // 場所は遅いことがあるので、待たない（開いているフォルダの結果と置換は、先に使える）
-      void runPlaces(query, number, seq);
+      void runPlaces(query, number, seq, keeps);
     } catch (e) {
       if (seq === searchSeq.current) {
         setResult(null);
-        setPlaceResults([]);
+        setShownPlaces([]);
+        setPlaceError(null);
         setError(String(e));
       }
     } finally {
@@ -228,9 +247,9 @@ function SearchView({
     }
   }
 
-  // 入の場所を、一覧の順に 1 つずつ探して、結果を足していく。number は、開いているフォルダの検索と同じ番号。
+  // 入の場所を、一覧の順に 1 つずつ探して、結果を入れ替えていく。number は、開いているフォルダの検索と同じ番号。
   // 新しい検索が始まっていたら、次の場所を探さずにやめる
-  async function runPlaces(query: SearchQuery, number: number, seq: number) {
+  async function runPlaces(query: SearchQuery, number: number, seq: number, keeps: boolean) {
     // 一覧の「見つかりません」の印が、探した結果と違っていたか
     let stale = false;
     try {
@@ -240,10 +259,15 @@ function SearchView({
         if (seq !== searchSeq.current || found.cancelled) {
           return;
         }
-        setPlaceResults((current) => [...current, found]);
+        setPlaceError(null);
+        setShownPlaces((current) => showResult(current, found, placeNotes(found, places)));
+        if (!keeps) {
+          setCollapsed((current) => reopen(current, place.id));
+        }
         // 上限で探していない場所は、あるかどうかを見ていない
         stale ||= found.status !== "notSearched" && (found.status === "missing") !== place.missing;
       }
+      setPlaceError(null);
       if (stale) {
         await loadPlaces();
       }
@@ -252,7 +276,9 @@ function SearchView({
         setPlaceError(String(e));
       }
     } finally {
+      // 途中で終わったときに、前の結果を残さない（最後まで探せていれば、残っているものはない）
       if (seq === searchSeq.current) {
+        setShownPlaces(dropOld);
         setPlaceSearching(null);
       }
     }
@@ -361,10 +387,11 @@ function SearchView({
     { label: ".*", title: "正規表現で探す", on: regex, set: setRegex },
   ];
 
+  const waiting = searching ? whileSearching(workspaceName, result !== null, places) : null;
   let summary: string | null = null;
   if (!canSearch(workspaceName, places)) {
     summary = "フォルダを開くと、検索できます";
-  } else if (searching) {
+  } else if (waiting === "searching") {
     summary = "探しています…";
   } else if (result) {
     const parts = [
@@ -383,15 +410,21 @@ function SearchView({
     }
   }
 
-  // 場所のまとまり（探し終えた場所と、今探している場所）
+  // 場所のまとまり（結果のある場所と、今探している場所）
   function placeGroup(place: PlaceView) {
-    const found = placeResults.find((each) => each.id === place.id);
-    if (!found && placeSearching !== place.id) {
+    const shown = shownPlaces.find((each) => each.result.id === place.id);
+    const found = shown?.result;
+    const now = placeSearching === place.id;
+    if (!found && !now) {
       return null;
     }
     const open = !collapsed.has(groupKey(place.id));
     return (
-      <div key={groupKey(place.id)} className="search-place-group">
+      <div
+        key={groupKey(place.id)}
+        className={`search-place-group ${shown?.old ? "old" : ""}`}
+        aria-busy={now || shown?.old}
+      >
         <button
           type="button"
           className="search-file-header search-place-header"
@@ -404,15 +437,15 @@ function SearchView({
           </span>
           <span className="search-place-name">{place.name}</span>
           <span className="search-file-dir">{place.location}</span>
+          {/* 行を増やさないように、見出しの中に出す */}
+          {now && <span className="search-place-now">探しています…</span>}
           {found && found.status === "searched" && <span className="search-count">{found.total}</span>}
         </button>
-        {!found && <div className="search-summary">探しています…</div>}
-        {found &&
-          placeNotes(found, places).map((note) => (
-            <div key={note} className="search-summary">
-              {note}
-            </div>
-          ))}
+        {shown?.notes.map((note) => (
+          <div key={note} className="search-summary">
+            {note}
+          </div>
+        ))}
         {open &&
           found?.files.map((file) => {
             const key = fileKey(place.id, file.placePath);
@@ -528,13 +561,20 @@ function SearchView({
           {error}
         </div>
       )}
-      {!error && summary && <div className="search-summary">{summary}</div>}
-      {placeError && (
-        <div className="search-summary search-error" role="alert">
-          {placeError}
+      {!error && summary && (
+        <div
+          className={`search-summary ${waiting === "previous" ? "old" : ""}`}
+          aria-busy={waiting === "previous" || undefined}
+        >
+          {summary}
         </div>
       )}
-      {(result || placeResults.length > 0 || placeSearching !== null) && !error && (
+      {(placeError ?? listError) && (
+        <div className="search-summary search-error" role="alert">
+          {placeError ?? listError}
+        </div>
+      )}
+      {(result || shownPlaces.length > 0 || placeSearching !== null) && !error && (
         <div className="search-results">
           {result?.files.map((file) => {
             const key = fileKey(null, file.path);

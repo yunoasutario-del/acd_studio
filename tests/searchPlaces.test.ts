@@ -6,11 +6,17 @@ import {
   addedNote,
   canSearch,
   createLoadOrder,
+  dropOld,
   enabledKey,
   fileKey,
   groupKey,
+  keepOld,
+  keepsCollapsed,
   nextRun,
   placeNotes,
+  reopen,
+  showResult,
+  whileSearching,
 } from "../src/sidebar/searchPlaces.ts";
 import type { PlaceResult } from "../src/ipc/search.ts";
 
@@ -144,4 +150,99 @@ test("古い読み直しの結果は使わない", () => {
   const fourth = order.start();
   assert.ok(!order.isLatest(third));
   assert.ok(order.isLatest(fourth));
+});
+
+// 探し直しても、前の結果を消さずに残し、新しい結果が来た場所から入れ替える（CP3 で見つかった、結果の揺れ）
+test("探し直しの間は、前の結果を残して、来た場所から入れ替える", () => {
+  const both = [places[0], { ...places[1] }];
+  let shown = showResult([], result({ id: 1, total: 3 }), ["a"]);
+  shown = showResult(shown, result({ id: 4, total: 5 }), ["b"]);
+  assert.deepEqual(
+    shown.map((each) => [each.result.id, each.result.total, each.notes, each.old]),
+    [
+      [1, 3, ["a"], false],
+      [4, 5, ["b"], false],
+    ],
+  );
+  // 新しい検索の始め：どちらも残り、前の結果の印が付く
+  shown = keepOld(shown, both);
+  assert.deepEqual(
+    shown.map((each) => [each.result.id, each.result.total, each.notes, each.old]),
+    [
+      [1, 3, ["a"], true],
+      [4, 5, ["b"], true],
+    ],
+  );
+  // 1 つ目だけ来た：そこだけ入れ替わり、増えない
+  shown = showResult(shown, result({ id: 1, total: 7 }), []);
+  assert.deepEqual(
+    shown.map((each) => [each.result.id, each.result.total, each.old]).sort(),
+    [
+      [1, 7, false],
+      [4, 5, true],
+    ],
+  );
+  // 次の検索が途中で始まっても、残っているものは全部「前の結果」になる
+  assert.ok(keepOld(shown, both).every((each) => each.old));
+});
+
+test("外した場所・切にした場所の結果は残さない", () => {
+  const shown = [1, 4, 9].reduce(
+    (current, id) => showResult(current, result({ id }), []),
+    [] as ReturnType<typeof showResult>,
+  );
+  // 9 は一覧にない（外した）。4 は切にした
+  const now = [places[0], { ...places[1], enabled: false }];
+  assert.deepEqual(
+    keepOld(shown, now).map((each) => each.result.id),
+    [1],
+  );
+  assert.deepEqual(keepOld(shown, []), []);
+});
+
+test("場所の検索が途中で終わったら、入れ替わっていない結果を消す", () => {
+  let shown = showResult(showResult([], result({ id: 1 }), []), result({ id: 4 }), []);
+  shown = showResult(keepOld(shown, places), result({ id: 1, total: 2 }), []);
+  assert.deepEqual(
+    dropOld(shown).map((each) => [each.result.id, each.result.total]),
+    [[1, 2]],
+  );
+});
+
+// 場所がないときは、今までどおり、検索のたびに全部開く
+test("たたんだ所は、同じ条件で探し直しただけなら、そのままにする", () => {
+  const query = { pattern: "a", caseSensitive: false, wholeWord: false, regex: false };
+  assert.ok(keepsCollapsed(query, { ...query }, places));
+  assert.ok(!keepsCollapsed(query, { ...query, pattern: "b" }, places));
+  assert.ok(!keepsCollapsed(query, { ...query, caseSensitive: true }, places));
+  assert.ok(!keepsCollapsed(query, { ...query, wholeWord: true }, places));
+  assert.ok(!keepsCollapsed(query, { ...query, regex: true }, places));
+  assert.ok(!keepsCollapsed(null, query, places));
+  assert.ok(!keepsCollapsed(query, query, []));
+});
+
+test("条件が変わったときは、結果が来た所だけを開く", () => {
+  const collapsed = new Set([
+    fileKey(null, "a.cpp"),
+    fileKey(1, "a.cpp"),
+    groupKey(1),
+    fileKey(12, "a.cpp"),
+    groupKey(12),
+  ]);
+  assert.deepEqual([...reopen(collapsed, null)], [fileKey(1, "a.cpp"), groupKey(1), fileKey(12, "a.cpp"), groupKey(12)]);
+  assert.deepEqual([...reopen(collapsed, 1)], [fileKey(null, "a.cpp"), fileKey(12, "a.cpp"), groupKey(12)]);
+  assert.equal(collapsed.size, 5);
+});
+
+// まとめの文を「探しています…」に入れ替えると、行の数が変わって下が動くので、場所があるときは前の文を残す
+test("探している間の、開いているフォルダのまとめの文", () => {
+  // 場所がない・全部切：今までどおり
+  assert.equal(whileSearching("ws", true, []), "searching");
+  assert.equal(whileSearching("ws", true, [{ ...places[0], enabled: false }]), "searching");
+  assert.equal(whileSearching("ws", false, []), "searching");
+  // 場所がある
+  assert.equal(whileSearching("ws", true, places), "previous");
+  assert.equal(whileSearching("ws", false, places), "searching");
+  // フォルダを開いていない：場所の見出しに出るので、出さない
+  assert.equal(whileSearching(null, false, places), "none");
 });
