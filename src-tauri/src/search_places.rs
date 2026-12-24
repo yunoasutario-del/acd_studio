@@ -1,4 +1,5 @@
 // 検索の「ほかの探す場所」（Phase 44。F34。docs/windows-features-plan.md 28 章）
+// 一覧と、場所の検索と、場所のファイルの読み取り専用の読み込み
 //
 // 前もって指定したファイルとフォルダの一覧。どのフォルダを開いても同じ一覧を使う。
 // - 足すのは、Rust 側が出す OS の選ぶ画面で選んだものだけ（commands.rs の add_search_places）。画面から絶対パスは受け取らない
@@ -9,15 +10,20 @@
 // - 番号は使い回さない（外した場所の番号を、あとで足した場所に付けない。足す条件 c）
 // - 指定した場所の中身は、読むだけ。書く経路はない
 
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
 
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::search::{self, LineMatch, MAX_MATCHES, SearchControl, Step, Walk};
 use crate::sources;
 use crate::storage::{self, Loaded, VERSION};
+use crate::workspace::{self, PathError};
 
 pub const PLACES_FILE: &str = "search-places.json";
 
@@ -145,6 +151,16 @@ impl PlacesState {
             (Self::list(&mut held, dir)?, held.notice.clone())
         };
         Ok(view_of(&list, notice, home))
+    }
+
+    // 番号の場所。一覧になければ断る
+    pub fn get(&self, dir: &Path, id: u64) -> Result<Place, String> {
+        let mut held = self.lock()?;
+        Self::list(&mut held, dir)?
+            .places
+            .into_iter()
+            .find(|place| place.id == id)
+            .ok_or_else(|| NOT_LISTED.to_string())
     }
 
     // 選ばれたファイル・フォルダを足す。大きさや中身は調べない（F34 の 10）
@@ -302,6 +318,288 @@ fn view_of(list: &List, notice: Option<String>, home: Option<&Path>) -> PlacesVi
             .collect(),
         notice,
     }
+}
+
+// ---- 場所の検索 ----
+
+// 1 つの場所で、1 回の検索に見る上限（F34 の 10）。早いほうで止める
+pub struct Limits {
+    // 見るファイルとフォルダの数の合計
+    pub entries: usize,
+    pub time: Duration,
+}
+
+pub const LIMITS: Limits = Limits {
+    entries: 20_000,
+    time: Duration::from_secs(30),
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PlaceStatus {
+    Searched,
+    // 当たりが上限に達していたので、探していない（0 件とは違う。足す条件 b）
+    NotSearched,
+    // 見つからない
+    Missing,
+    // あるが、開けない
+    Unreadable,
+}
+
+// 場所の中の 1 つのファイルの当たり。開いているフォルダの FileMatches とは名前を変えて、置換に渡せないようにする（F34 の 7）
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaceFile {
+    // 場所からの相対パス（区切りは `/`）。場所がファイルなら、その名前
+    pub place_path: String,
+    // 開いているフォルダの中のファイルなら、そのルートからの相対パス（いつものタブで開く。F34 の 6）
+    pub workspace_path: Option<String>,
+    pub matches: Vec<LineMatch>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaceResult {
+    pub id: u64,
+    pub status: PlaceStatus,
+    pub files: Vec<PlaceFile>,
+    pub total: usize,
+    // 当たりが、全部で MAX_MATCHES 件に達して止めた
+    pub truncated: bool,
+    pub skipped: usize,
+    pub cancelled: bool,
+    // 大きすぎるので途中で止めたとき、それまでに見たファイルとフォルダの数
+    pub stopped: Option<usize>,
+    // 重なるので出さなかった所が、どこに出ているか（開いているフォルダ・上の場所の番号）。足す条件 d
+    pub in_workspace: bool,
+    pub in_places: Vec<u64>,
+    // 重ならないファイルが 1 つもなかった（場所の全部が、ほかに出ている）
+    pub all_covered: bool,
+}
+
+impl PlaceResult {
+    fn new(id: u64, status: PlaceStatus) -> PlaceResult {
+        PlaceResult {
+            id,
+            status,
+            files: Vec::new(),
+            total: 0,
+            truncated: false,
+            skipped: 0,
+            cancelled: false,
+            stopped: None,
+            in_workspace: false,
+            in_places: Vec::new(),
+            all_covered: false,
+        }
+    }
+
+    fn cancelled(id: u64) -> PlaceResult {
+        PlaceResult {
+            cancelled: true,
+            ..PlaceResult::new(id, PlaceStatus::Searched)
+        }
+    }
+}
+
+// 場所の今の実際の場所と、探し始めるフォルダ。種類が変わっていれば、なくなったものとして扱う
+fn locate(place: &Place) -> Option<(PathBuf, PathBuf)> {
+    let real = place.path.canonicalize().ok()?;
+    if kind_of(&real) != Some(place.kind) {
+        return None;
+    }
+    let root = match place.kind {
+        PlaceKind::Folder => real.clone(),
+        PlaceKind::File => real.parent()?.to_path_buf(),
+    };
+    Some((real, root))
+}
+
+// 開いているフォルダの検索が見る所か（F34 の 9）。検索が読まないフォルダ（target など）の中は、見ない所
+fn covered_by(workspace: &Path, path: &Path, is_dir: bool) -> bool {
+    let Ok(inside) = path.strip_prefix(workspace) else {
+        return false;
+    };
+    let folders = if is_dir {
+        Some(inside)
+    } else {
+        inside.parent()
+    };
+    !folders
+        .into_iter()
+        .flat_map(Path::components)
+        .any(|part| is_skipped(part.as_os_str()))
+}
+
+fn is_skipped(name: &OsStr) -> bool {
+    search::SKIPPED_DIRS.iter().any(|skipped| name == *skipped)
+}
+
+// 1 つの場所を探す。run は、開いているフォルダの検索と同じ番号（SearchControl::join）。workspace は開いているフォルダ。
+// elapsed は、この場所を探し始めてからの時間（テストでは偽のもの）
+pub fn search_place(
+    place: &Place,
+    workspace: Option<&Path>,
+    regex: &Regex,
+    control: &SearchControl,
+    run: u64,
+    limits: &Limits,
+    elapsed: &dyn Fn() -> Duration,
+) -> PlaceResult {
+    if !control.join(run) {
+        return PlaceResult::cancelled(place.id);
+    }
+    let Some(before) = control.progress(run).map(|progress| progress.total) else {
+        return PlaceResult::cancelled(place.id);
+    };
+    if before >= MAX_MATCHES {
+        return PlaceResult::new(place.id, PlaceStatus::NotSearched);
+    }
+    let Some((real, root)) = locate(place) else {
+        return PlaceResult::new(place.id, PlaceStatus::Missing);
+    };
+    if place.kind == PlaceKind::Folder && fs::read_dir(&real).is_err() {
+        return PlaceResult::new(place.id, PlaceStatus::Unreadable);
+    }
+    let mut result = PlaceResult::new(place.id, PlaceStatus::Searched);
+    // 見たものの数と、重ならなかったファイルの数
+    let mut entries = 0;
+    let mut own = 0;
+    let mut step = |path: &Path, is_dir: bool| -> Step {
+        if entries >= limits.entries || elapsed() >= limits.time {
+            result.stopped = Some(entries);
+            return Step::Stop;
+        }
+        entries += 1;
+        if workspace.is_some_and(|workspace| covered_by(workspace, path, is_dir)) {
+            result.in_workspace = true;
+            return Step::Skip;
+        }
+        if is_dir {
+            return Step::Enter;
+        }
+        let Some(mut progress) = control.progress(run) else {
+            // もっと新しい検索が始まった
+            result.cancelled = true;
+            return Step::Stop;
+        };
+        match progress.seen.get(path) {
+            // 上の場所で見たファイル
+            Some(other) => {
+                if !result.in_places.contains(other) {
+                    result.in_places.push(*other);
+                }
+                Step::Skip
+            }
+            None => {
+                progress.seen.insert(path.to_path_buf(), place.id);
+                own += 1;
+                Step::Enter
+            }
+        }
+    };
+    let mut walk = Walk::new(&root, regex, control, run, MAX_MATCHES - before);
+    // 場所そのものが、開いているフォルダの検索が見る所に入っていれば、中をたどらない
+    match (place.kind, step(&real, place.kind == PlaceKind::Folder)) {
+        (PlaceKind::Folder, Step::Enter) => {
+            walk.folder("", &mut step);
+        }
+        (PlaceKind::File, Step::Enter) => {
+            walk.file(&name_of(&real));
+        }
+        _ => {}
+    }
+    let found = walk.result;
+    result.cancelled |= found.cancelled;
+    result.all_covered = own == 0
+        && result.stopped.is_none()
+        && (result.in_workspace || !result.in_places.is_empty());
+    result.total = found.total;
+    result.truncated = found.truncated;
+    result.skipped = found.skipped;
+    result.files = found
+        .files
+        .into_iter()
+        .map(|file| PlaceFile {
+            workspace_path: workspace
+                .and_then(|workspace| inside_workspace(workspace, &root.join(&file.path))),
+            place_path: file.path,
+            matches: file.matches,
+        })
+        .collect();
+    match control.progress(run) {
+        Some(mut progress) => progress.total += result.total,
+        None => result.cancelled = true,
+    }
+    result
+}
+
+// 開いているフォルダの中のファイルなら、そのルートからの相対パス（`/` 区切り）
+fn inside_workspace(workspace: &Path, path: &Path) -> Option<String> {
+    let parts = path
+        .strip_prefix(workspace)
+        .ok()?
+        .components()
+        .map(|part| part.as_os_str().to_str())
+        .collect::<Option<Vec<_>>>()?;
+    Some(parts.join("/"))
+}
+
+// ---- 場所のファイルを読み取り専用で開く ----
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaceSource {
+    pub content: String,
+    // 画面に出す場所（ホームの中なら ~/ で始める）
+    pub location: String,
+}
+
+// 場所の中のファイルを読む。読めるのは、検索が見るファイルだけ（場所の外・リンクの先・読まないフォルダの中・
+// 大きすぎるもの・文字でないものは断る）。拡張子は見ない
+pub fn read_place_file(
+    place: &Place,
+    relative: &str,
+    home: Option<&Path>,
+) -> Result<PlaceSource, String> {
+    let gone =
+        || "ファイルが見つかりません（外で消えたか、名前が変わったかもしれません）".to_string();
+    let refused = || "ほかの探す場所の中のファイルではありません".to_string();
+    let (real, root) = locate(place).ok_or_else(gone)?;
+    let file = workspace::resolve(&root, relative).map_err(|error| match error {
+        PathError::NotFound => gone(),
+        _ => refused(),
+    })?;
+    match place.kind {
+        // 場所がファイルなら、そのファイルだけ（同じフォルダのほかのファイルは読めない）
+        PlaceKind::File if file != real => return Err(refused()),
+        PlaceKind::File => {}
+        PlaceKind::Folder => {
+            // 途中のリンクと、読まないフォルダは、検索と同じく通らない
+            let mut at = root.clone();
+            let mut parts = Path::new(relative).components().peekable();
+            while let Some(part) = parts.next() {
+                at.push(part);
+                let link = fs::symlink_metadata(&at)
+                    .map_err(|_| gone())?
+                    .file_type()
+                    .is_symlink();
+                if link || (parts.peek().is_some() && is_skipped(part.as_os_str())) {
+                    return Err(refused());
+                }
+            }
+        }
+    }
+    if !file.is_file() {
+        return Err(refused());
+    }
+    let content = search::read_text(&file).ok_or_else(|| {
+        "開けないファイルです（1 MB より大きい・文字のファイルでないなど）".to_string()
+    })?;
+    Ok(PlaceSource {
+        content,
+        location: sources::shown_location(&file, home),
+    })
 }
 
 #[cfg(test)]
@@ -607,5 +905,420 @@ mod tests {
             .collect();
         assert_eq!(names, ["a%20b.cpp", "a#b.cpp", "a b.cpp", "日本語.cpp"]);
         assert_eq!(view.places[0].location, "~/a%20b.cpp");
+    }
+    fn place(id: u64, path: &Path) -> Place {
+        let path = path.canonicalize().unwrap();
+        Place {
+            id,
+            kind: kind_of(&path).unwrap(),
+            path,
+            enabled: true,
+        }
+    }
+
+    fn regex(pattern: &str) -> Regex {
+        search::build_regex(&search::SearchQuery {
+            pattern: pattern.to_string(),
+            case_sensitive: false,
+            whole_word: false,
+            regex: false,
+        })
+        .unwrap()
+    }
+
+    // 1 回の検索として、場所を順に探す
+    fn search_all(places: &[Place], workspace: Option<&Path>, pattern: &str) -> Vec<PlaceResult> {
+        let control = SearchControl::default();
+        places
+            .iter()
+            .map(|place| {
+                search_place(
+                    place,
+                    workspace,
+                    &regex(pattern),
+                    &control,
+                    1,
+                    &LIMITS,
+                    &|| Duration::ZERO,
+                )
+            })
+            .collect()
+    }
+
+    fn paths(result: &PlaceResult) -> Vec<&str> {
+        result
+            .files
+            .iter()
+            .map(|file| file.place_path.as_str())
+            .collect()
+    }
+
+    // ソースコードだけの平らなフォルダ（a）・深いフォルダ（b）・アプリが作った形（c）を、探して開ける。
+    // 足りないものを知らせず、何も作らない（AC44-02〜05・09）
+    #[test]
+    fn searches_and_opens_the_three_shapes() {
+        let home = TempDir::new("shapes");
+        home.file("flat/a.cpp", "int main() {\n  int needle;\n}\n");
+        home.file("flat/b.txt", "needle\n");
+        home.file("flat/c.md", "# needle\n");
+        home.file("deep/abc001/x/y/a.cpp", "needle");
+        home.file("deep/abc002/a.cpp", "needle");
+        home.file("made/abc003_a/Cargo.toml", "# needle");
+        home.file("made/abc003_a/src/main.rs", "// needle");
+        home.file("made/abc003_a/target/debug/x.rs", "// needle");
+        home.file("made/abc003_a/tests/examples/sample-1.in", "needle");
+        home.file("made/abc003_a/tests/gen.rs", "// needle");
+        let before = snapshot(&home.0);
+        let places: Vec<Place> = ["flat", "deep", "made"]
+            .iter()
+            .zip(1..)
+            .map(|(name, id)| place(id, &home.0.join(name)))
+            .collect();
+        let found = search_all(&places, None, "NEEDLE");
+        assert_eq!(paths(&found[0]), ["a.cpp", "b.txt", "c.md"]);
+        assert_eq!(paths(&found[1]), ["abc001/x/y/a.cpp", "abc002/a.cpp"]);
+        assert_eq!(
+            paths(&found[2]),
+            [
+                "abc003_a/Cargo.toml",
+                "abc003_a/src/main.rs",
+                "abc003_a/tests/examples/sample-1.in",
+                "abc003_a/tests/gen.rs"
+            ]
+        );
+        let first = &found[0].files[0].matches[0];
+        assert_eq!((first.line, first.column), (2, 7));
+        for (result, place) in found.iter().zip(&places) {
+            assert_eq!(result.status, PlaceStatus::Searched);
+            assert_eq!(result.skipped, 0);
+            assert!(!result.truncated && !result.cancelled && result.stopped.is_none());
+            assert!(!result.in_workspace && result.in_places.is_empty() && !result.all_covered);
+            // 当たりは、どれも開ける
+            for file in &result.files {
+                assert_eq!(file.workspace_path, None);
+                let read = read_place_file(place, &file.place_path, Some(&home.0)).unwrap();
+                assert!(read.content.contains("needle"));
+                assert!(
+                    read.location.starts_with("~/") && read.location.ends_with(&file.place_path)
+                );
+            }
+        }
+        assert_eq!(snapshot(&home.0), before);
+    }
+
+    // 読まないものの決まりは、今の検索と同じ（AC44-06）
+    #[test]
+    fn follows_the_same_rules_as_the_search() {
+        let home = TempDir::new("rules");
+        home.file("lib/a.cpp", "let");
+        for skipped in ["target", ".git", "node_modules"] {
+            home.file(&format!("lib/{skipped}/x.cpp"), "let");
+            home.file(&format!("lib/deep/{skipped}/x.cpp"), "let");
+        }
+        home.file("lib/bin.dat", "let\0");
+        home.file("lib/big.txt", &"let ".repeat(300_000));
+        fs::write(home.0.join("lib/latin1.txt"), b"let \xff").unwrap();
+        let lib = place(1, &home.0.join("lib"));
+        let found = &search_all(std::slice::from_ref(&lib), None, "let")[0];
+        assert_eq!(paths(found), ["a.cpp"]);
+        assert_eq!(found.skipped, 3);
+        // 今の検索で同じフォルダを探した結果とも同じ
+        let control = SearchControl::default();
+        let generation = control.begin();
+        let same = search::search(&lib.path, &regex("let"), &control, generation);
+        assert_eq!((same.total, same.skipped), (found.total, found.skipped));
+        // 開くときも同じ
+        for refused in [
+            "target/x.cpp",
+            "deep/.git/x.cpp",
+            "bin.dat",
+            "big.txt",
+            "latin1.txt",
+        ] {
+            assert!(read_place_file(&lib, refused, None).is_err(), "{refused}");
+        }
+    }
+
+    // リンク（ジャンクション）は、探すときも開くときもたどらない（AC44-06・11）
+    #[cfg(windows)]
+    #[test]
+    fn does_not_follow_junctions() {
+        let home = TempDir::new("links");
+        home.file("lib/a.cpp", "let");
+        home.file("lib/inner/b.cpp", "let");
+        home.file("outside/secret.cpp", "let");
+        let _out = crate::win::TestJunction::new(&home.0.join("lib/out"), &home.0.join("outside"));
+        let _in = crate::win::TestJunction::new(&home.0.join("lib/in"), &home.0.join("lib/inner"));
+        let lib = place(1, &home.0.join("lib"));
+        let found = &search_all(std::slice::from_ref(&lib), None, "let")[0];
+        assert_eq!(paths(found), ["a.cpp", "inner/b.cpp"]);
+        assert!(read_place_file(&lib, "out/secret.cpp", None).is_err());
+        assert!(read_place_file(&lib, "in/b.cpp", None).is_err());
+        assert!(read_place_file(&lib, "inner/b.cpp", None).is_ok());
+    }
+
+    // 場所の外は読めない。場所がファイルなら、そのファイルだけ（AC44-11）
+    #[test]
+    fn reads_nothing_outside_the_place() {
+        let home = TempDir::new("outside");
+        home.file("lib/a.cpp", "a");
+        home.file("lib/sub/b.cpp", "b");
+        let other = home.file("other.cpp", "secret");
+        let single = home.file("one.cpp", "one");
+        let lib = place(1, &home.0.join("lib"));
+        for refused in [
+            "../other.cpp",
+            "sub/../../other.cpp",
+            "/a.cpp",
+            "sub//b.cpp",
+            "",
+            "sub",
+            "none.cpp",
+            &other.to_string_lossy(),
+        ] {
+            let error = read_place_file(&lib, refused, None).unwrap_err();
+            // 断る文に、場所を出さない
+            assert!(!error.contains("other"), "{error}");
+        }
+        assert_eq!(
+            read_place_file(&lib, "sub/b.cpp", None).unwrap().content,
+            "b"
+        );
+        let single = place(2, &single);
+        assert_eq!(
+            read_place_file(&single, "one.cpp", None).unwrap().content,
+            "one"
+        );
+        assert!(read_place_file(&single, "other.cpp", None).is_err());
+        assert!(read_place_file(&single, "lib/a.cpp", None).is_err());
+        let found = &search_all(&[single], None, "e")[0];
+        assert_eq!(paths(found), ["one.cpp"]);
+    }
+
+    // 名前に記号があるファイルも、そのままの名前で見つかり、開ける（足す条件 e）
+    #[test]
+    fn finds_and_opens_names_with_symbols() {
+        let home = TempDir::new("symbols");
+        let names = ["a b.cpp", "a#b.cpp", "a%20b.cpp", "日本語 100%.cpp"];
+        for name in names {
+            home.file(&format!("lib/{name}"), &format!("needle {name}"));
+            home.file(&format!("lib/100% #1/{name}"), "x");
+        }
+        let lib = place(1, &home.0.join("lib"));
+        let found = &search_all(std::slice::from_ref(&lib), None, "needle")[0];
+        assert_eq!(paths(found), names);
+        for name in names {
+            let read = read_place_file(&lib, name, Some(&home.0)).unwrap();
+            assert_eq!(read.content, format!("needle {name}"));
+            assert_eq!(read.location, format!("~/lib/{name}"));
+            let deep = format!("100% #1/{name}");
+            assert_eq!(read_place_file(&lib, &deep, None).unwrap().content, "x");
+        }
+    }
+
+    // 開いているフォルダと、場所どうしの重なりは 1 回だけ出し、どこに出ているかを返す（AC44-14・足す条件 d）
+    #[test]
+    fn shows_overlaps_once_and_tells_where() {
+        let home = TempDir::new("overlap");
+        home.file("all/ws/a.cpp", "let");
+        home.file("all/ws/sub/b.cpp", "let");
+        home.file("all/ws/target/gen.rs", "let");
+        home.file("all/lib/c.cpp", "let");
+        home.file("all/lib/in/d.cpp", "let");
+        let workspace = home.0.join("all/ws");
+        let at = |id, relative: &str| place(id, &home.0.join(relative));
+        let found = search_all(
+            &[
+                // 1：開いているフォルダの中、2：開いているフォルダそのもの、3：その中のファイル
+                at(1, "all/ws/sub"),
+                at(2, "all/ws"),
+                at(3, "all/ws/a.cpp"),
+                // 4：開いているフォルダの検索が読まない所は、足せば探す
+                at(4, "all/ws/target"),
+                // 5：上の場所になる、6：5 と開いているフォルダを含む、7：全部が 5 に入っている
+                at(5, "all/lib/in"),
+                at(6, "all"),
+                at(7, "all/lib/in/d.cpp"),
+            ],
+            Some(&workspace),
+            "let",
+        );
+        for covered in &found[..3] {
+            assert!(covered.files.is_empty());
+            assert!(covered.in_workspace && covered.all_covered && covered.in_places.is_empty());
+        }
+        assert_eq!(paths(&found[3]), ["gen.rs"]);
+        // 開いているフォルダの中のファイルなので、いつものタブで開ける
+        assert_eq!(
+            found[3].files[0].workspace_path.as_deref(),
+            Some("target/gen.rs")
+        );
+        assert!(!found[3].in_workspace && !found[3].all_covered);
+        assert_eq!(paths(&found[4]), ["d.cpp"]);
+        assert_eq!(paths(&found[5]), ["lib/c.cpp"]);
+        assert!(found[5].in_workspace && !found[5].all_covered);
+        assert_eq!(found[5].in_places, [5]);
+        assert!(found[6].files.is_empty() && found[6].all_covered);
+        assert_eq!(found[6].in_places, [5]);
+        // 中に何もない場所は、重なりとは言わない
+        fs::create_dir_all(home.0.join("empty")).unwrap();
+        let empty = &search_all(&[at(8, "empty")], Some(&workspace), "let")[0];
+        assert!(!empty.all_covered && !empty.in_workspace);
+    }
+
+    // 大きすぎる場所は、数か時間で止めて、それまでの当たりを残す。見ていない所は、下の場所で見る（AC44-15・F34 の 10）
+    #[test]
+    fn stops_a_large_place_and_keeps_what_it_found() {
+        let home = TempDir::new("limits");
+        for n in 0..6 {
+            home.file(&format!("lib/f{n}.cpp"), "let");
+        }
+        home.file("lib/z/last.cpp", "let");
+        let lib = place(1, &home.0.join("lib"));
+        let inner = place(2, &home.0.join("lib/z"));
+        let control = SearchControl::default();
+        // 場所そのものも 1 つと数える
+        let few = Limits {
+            entries: 4,
+            time: Duration::from_secs(30),
+        };
+        let zero = || Duration::ZERO;
+        let found = search_place(&lib, None, &regex("let"), &control, 1, &few, &zero);
+        assert_eq!(paths(&found), ["f0.cpp", "f1.cpp", "f2.cpp"]);
+        assert_eq!((found.stopped, found.truncated), (Some(4), false));
+        let rest = search_place(&inner, None, &regex("let"), &control, 1, &few, &zero);
+        assert_eq!(paths(&rest), ["last.cpp"]);
+        assert!(rest.in_places.is_empty());
+        // 時間（1 つ見るたびに 10 秒たつ偽の時計）
+        let ticks = std::cell::Cell::new(0);
+        let clock = || {
+            ticks.set(ticks.get() + 1);
+            Duration::from_secs(10 * (ticks.get() - 1))
+        };
+        let control = SearchControl::default();
+        let found = search_place(&lib, None, &regex("let"), &control, 1, &LIMITS, &clock);
+        assert_eq!(paths(&found), ["f0.cpp", "f1.cpp"]);
+        assert_eq!(found.stopped, Some(3));
+        // ちょうど上限の数なら、止めたことにしない
+        let exact = Limits {
+            entries: 9,
+            time: Duration::from_secs(30),
+        };
+        let control = SearchControl::default();
+        let found = search_place(&lib, None, &regex("let"), &control, 1, &exact, &zero);
+        assert_eq!((found.total, found.stopped), (7, None));
+    }
+
+    // 当たりは全部で 2,000 件まで。達したあとの場所は、0 件でなく「探していない」（AC44-15・足す条件 b）
+    #[test]
+    fn tells_places_not_searched_after_the_limit() {
+        let home = TempDir::new("total");
+        home.file("a/x.txt", &"x\n".repeat(10));
+        home.file("b/x.txt", "x\n");
+        let places = [place(1, &home.0.join("a")), place(2, &home.0.join("b"))];
+        let run = |used: usize| {
+            let control = SearchControl::default();
+            assert!(control.join(7));
+            // 開いているフォルダで used 件見つけたあと
+            control.progress(7).unwrap().total = used;
+            places
+                .iter()
+                .map(|place| {
+                    search_place(place, None, &regex("x"), &control, 7, &LIMITS, &|| {
+                        Duration::ZERO
+                    })
+                })
+                .collect::<Vec<_>>()
+        };
+        let found = run(MAX_MATCHES - 5);
+        assert_eq!((found[0].total, found[0].truncated), (5, true));
+        assert_eq!(found[0].status, PlaceStatus::Searched);
+        assert_eq!(found[1].status, PlaceStatus::NotSearched);
+        let found = run(MAX_MATCHES);
+        assert!(
+            found
+                .iter()
+                .all(|result| result.status == PlaceStatus::NotSearched)
+        );
+        let found = run(MAX_MATCHES - 11);
+        assert_eq!((found[0].total, found[1].total), (10, 1));
+        assert!(!found[1].truncated);
+    }
+
+    // 新しい検索が始まったら、古い検索の場所だけが止まる。古い検索の次の場所が届いても、新しい検索は止まらない（足す条件 a）
+    #[test]
+    fn only_the_old_search_stops() {
+        let home = TempDir::new("stale");
+        for name in ["a/1.cpp", "a/2.cpp", "a/3.cpp", "b/1.cpp"] {
+            home.file(name, "let");
+        }
+        let (a, b) = (place(1, &home.0.join("a")), place(2, &home.0.join("b")));
+        let control = SearchControl::default();
+        let look = |place: &Place, run, clock: &dyn Fn() -> Duration| {
+            search_place(place, None, &regex("let"), &control, run, &LIMITS, clock)
+        };
+        let zero = || Duration::ZERO;
+        // 検索 20 が場所 a を探している途中で、検索 21 が始まる
+        let ticks = std::cell::Cell::new(0);
+        let interrupt = || {
+            ticks.set(ticks.get() + 1);
+            if ticks.get() == 3 {
+                assert!(control.join(21));
+                control.progress(21).unwrap().total = 1;
+            }
+            Duration::ZERO
+        };
+        assert!(look(&a, 20, &interrupt).cancelled);
+        // 検索 21 の場所を探している途中で、検索 20 の「次の場所」が届く
+        let ticks = std::cell::Cell::new(0);
+        let late = || {
+            ticks.set(ticks.get() + 1);
+            if ticks.get() == 2 {
+                assert!(look(&b, 20, &zero).cancelled);
+            }
+            Duration::ZERO
+        };
+        let found = look(&a, 21, &late);
+        assert!(!found.cancelled);
+        assert_eq!(found.total, 3);
+        assert_eq!(look(&b, 21, &zero).total, 1);
+        assert_eq!(control.progress(21).unwrap().total, 5);
+    }
+
+    // なくなった場所は「見つかりません」になり、ほかの場所は探し続ける（AC44-16）
+    #[test]
+    fn goes_on_after_a_missing_place() {
+        let home = TempDir::new("gone");
+        home.file("a/x.cpp", "let");
+        home.file("b/x.cpp", "let");
+        let places = [place(1, &home.0.join("a")), place(2, &home.0.join("b"))];
+        fs::remove_dir_all(home.0.join("a")).unwrap();
+        let found = search_all(&places, None, "let");
+        assert_eq!(found[0].status, PlaceStatus::Missing);
+        assert_eq!(found[1].total, 1);
+        assert!(read_place_file(&places[0], "x.cpp", None).is_err());
+        // フォルダだった場所が、同じ名前のファイルに変わったときも同じ
+        home.file("a", "let");
+        let found = search_all(&places, None, "let");
+        assert_eq!(found[0].status, PlaceStatus::Missing);
+        assert!(read_place_file(&places[0], "a", None).is_err());
+    }
+
+    // 番号から場所を引く。外した場所・一覧にない番号は断る（AC44-11・足す条件 c）
+    #[test]
+    fn finds_places_only_in_the_list() {
+        let app = TempDir::new("get-app");
+        let home = TempDir::new("get-home");
+        home.file("a/x.cpp", "a");
+        home.file("b/x.cpp", "b");
+        let state = PlacesState::default();
+        let view = state.add(&app.0, None, &[home.0.join("a")]).unwrap().view;
+        let old = view.places[0].id;
+        assert_eq!(state.get(&app.0, old).unwrap().path, home.0.join("a"));
+        state.remove(&app.0, None, old).unwrap();
+        state.add(&app.0, None, &[home.0.join("b")]).unwrap();
+        // 前のタブの番号で、あとから足した場所のファイルを読まない
+        assert!(state.get(&app.0, old).is_err());
+        assert!(PlacesState::default().get(&app.0, old).is_err());
     }
 }

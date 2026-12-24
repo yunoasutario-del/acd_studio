@@ -11,6 +11,7 @@ import {
   type SearchResult,
 } from "../ipc/search";
 import FileIcon from "./FileIcon";
+import { nextRun } from "./searchPlaces";
 
 // 入力を止めてから探すまで
 const DEBOUNCE_MS = 300;
@@ -85,8 +86,12 @@ function SearchView({ workspaceName, request, onBeforeSearch, onOpenMatch, onRep
     setSearching(true);
     try {
       await onBeforeSearch();
+      // 保存を待つ間に新しい検索が始まっていれば、古い方は始めない
+      if (seq !== searchSeq.current) {
+        return;
+      }
       const query = { pattern, caseSensitive, wholeWord, regex };
-      const found = await searchWorkspace(query);
+      const found = await searchWorkspace(query, nextRun(Date.now()));
       if (seq !== searchSeq.current || found.cancelled) {
         return;
       }

@@ -191,6 +191,8 @@ pub fn run() {
             commands::add_search_places,
             commands::set_search_place_enabled,
             commands::remove_search_place,
+            commands::search_place,
+            commands::read_search_place_file,
             commands::reload_snippets,
             commands::open_snippets_file,
             commands::import_vscode_snippets,

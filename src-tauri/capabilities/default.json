@@ -27,6 +27,8 @@
     "allow-add-search-places",
     "allow-set-search-place-enabled",
     "allow-remove-search-place",
+    "allow-search-place",
+    "allow-read-search-place-file",
     "allow-reload-snippets",
     "allow-open-snippets-file",
     "allow-import-vscode-snippets",

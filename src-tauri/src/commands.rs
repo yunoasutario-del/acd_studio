@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::{
@@ -36,7 +36,9 @@ use crate::rust_library;
 use crate::sanitize::sanitize_statement;
 use crate::scaffold::{self, ContestCreated, ProblemCreated, ScaffoldControl, ScaffoldEvent};
 use crate::search;
-use crate::search_places::{AddedPlaces, PlaceKind, PlacesState, PlacesView};
+use crate::search_places::{
+    self, AddedPlaces, PlaceKind, PlaceResult, PlaceSource, PlacesState, PlacesView,
+};
 use crate::session::{self, Keychain, SessionState, SessionView};
 use crate::snippets;
 use crate::sources::{self, ReadOnlySource};
@@ -247,26 +249,74 @@ pub fn list_directory(
 }
 
 // フォルダ全体の検索（Phase 12 作業 2。D-183）。読むだけなので、信頼していない作業領域でも使える。
-// 新しい検索を始めたら、前の検索は途中でやめる（cancelled の結果を返す）
+// 新しい検索を始めたら、前の検索は途中でやめる（cancelled の結果を返す）。
+// run は画面が付けた検索の番号（新しいほど大きい。あとに続く search_place も同じ番号。Phase 44。F34 の足す条件 a）
 #[tauri::command]
 pub async fn search_workspace(
     query: search::SearchQuery,
+    run: u64,
     app: AppHandle,
     workspace: State<'_, Workspace>,
 ) -> Result<search::SearchResult, String> {
     let root = workspace.root()?;
     let regex = search::build_regex(&query)?;
-    let generation = app.state::<search::SearchControl>().begin();
+    if !app.state::<search::SearchControl>().join(run) {
+        return Ok(search::SearchResult::cancelled());
+    }
     tauri::async_runtime::spawn_blocking(move || {
-        search::search(
-            &root,
-            &regex,
-            &app.state::<search::SearchControl>(),
-            generation,
-        )
+        let control = app.state::<search::SearchControl>();
+        let result = search::search(&root, &regex, &control, run);
+        // 当たりの上限は、あとに続く場所の検索と合わせて数える
+        if let Some(mut progress) = control.progress(run) {
+            progress.total = result.total;
+        }
+        result
     })
     .await
     .map_err(|_| "検索できません".to_string())
+}
+
+// 「ほかの探す場所」の 1 つを探す（Phase 44。F34 の 5）。読むだけ。フォルダを開いていなくても使える。
+// 開いているフォルダと、同じ検索で先に探した場所に出ているファイルは、出さない
+#[tauri::command]
+pub async fn search_place(
+    id: u64,
+    query: search::SearchQuery,
+    run: u64,
+    app: AppHandle,
+    workspace: State<'_, Workspace>,
+) -> Result<PlaceResult, String> {
+    let root = workspace.current()?.map(|(root, _)| root);
+    let regex = search::build_regex(&query)?;
+    let handle = app.clone();
+    with_places(app, move |places, dir, _| {
+        let place = places.get(dir, id)?;
+        let started = Instant::now();
+        Ok(search_places::search_place(
+            &place,
+            root.as_deref(),
+            &regex,
+            &handle.state::<search::SearchControl>(),
+            run,
+            &search_places::LIMITS,
+            &|| started.elapsed(),
+        ))
+    })
+    .await
+}
+
+// 「ほかの探す場所」のファイルを、読み取り専用で開くために読む（Phase 44。F34 の 6）。場所の番号と、その中の相対パスで指す。
+// 定義へのジャンプの read_source とは別（あちらで読める場所は広げない）
+#[tauri::command]
+pub async fn read_search_place_file(
+    id: u64,
+    path: String,
+    app: AppHandle,
+) -> Result<PlaceSource, String> {
+    with_places(app, move |places, dir, home| {
+        search_places::read_place_file(&places.get(dir, id)?, &path, home)
+    })
+    .await
 }
 
 // 置換（Phase 12 作業 3。D-184）。検索と同じ条件で探し直し、検索したときから変わっていないファイルだけを置き換える。

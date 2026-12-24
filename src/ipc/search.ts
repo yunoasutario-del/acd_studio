@@ -25,8 +25,9 @@ export type SearchResult = {
   cancelled: boolean;
 };
 
-export function searchWorkspace(query: SearchQuery): Promise<SearchResult> {
-  return invoke<SearchResult>("search_workspace", { query });
+// run は検索の番号（searchPlaces.ts の nextRun）。もっと新しい番号の検索が始まると、cancelled の結果になる
+export function searchWorkspace(query: SearchQuery, run: number): Promise<SearchResult> {
+  return invoke<SearchResult>("search_workspace", { query, run });
 }
 
 // 置換（Phase 12 作業 3。D-184）。targets は検索の結果のファイルと、そのときの更新日時と大きさ

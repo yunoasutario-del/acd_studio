@@ -24,6 +24,8 @@ fn main() {
             "add_search_places",
             "set_search_place_enabled",
             "remove_search_place",
+            "search_place",
+            "read_search_place_file",
             "reload_snippets",
             "open_snippets_file",
             "import_vscode_snippets",

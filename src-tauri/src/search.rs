@@ -8,10 +8,11 @@
 //
 // 置換（Phase 12 作業 3。D-184）：検索と同じ条件で探し直して置き換える。検索のあとで変わったファイルは置き換えない。
 // 置き換える前の中身をメモリに持ち（UNDO_LIMIT まで）、次の置換・作業領域の開き直し・アプリの終了まで元に戻せる
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
@@ -25,7 +26,7 @@ const PREVIEW_LEN: usize = 250;
 // 当たりの前に見せる文字の数（長い行のとき）
 const PREVIEW_BEFORE: usize = 40;
 // 読まないフォルダの名前
-const SKIPPED_DIRS: [&str; 3] = [".git", "target", "node_modules"];
+pub const SKIPPED_DIRS: [&str; 3] = [".git", "target", "node_modules"];
 // 正規表現の大きさの上限（大きすぎる式で固まらないように）
 const REGEX_SIZE_LIMIT: usize = 1 << 20;
 
@@ -37,14 +38,44 @@ pub const UNDO_LIMIT: usize = 50 * 1024 * 1024;
 pub struct SearchControl {
     generation: AtomicU64,
     undo: Mutex<Option<Undo>>,
+    progress: Mutex<Progress>,
+}
+
+// 今の検索（世代 run）で、ここまでに見つけた当たりの数と、「ほかの探す場所」で見たファイル（どの場所で見たか）。
+// 開いているフォルダと、場所を 1 つずつ探すのは、別々の呼び出しなので、ここに持つ（Phase 44。F34 の 5・9・10）
+#[derive(Default)]
+pub struct Progress {
+    run: u64,
+    pub total: usize,
+    pub seen: HashMap<PathBuf, u64>,
 }
 
 impl SearchControl {
+    #[cfg(test)]
     pub fn begin(&self) -> u64 {
         self.generation.fetch_add(1, Ordering::SeqCst) + 1
     }
 
-    fn is_current(&self, generation: u64) -> bool {
+    // 画面が付けた番号 run の検索に入る。番号は新しい検索ほど大きく、1 回の検索の中の呼び出し（開いているフォルダと、
+    // ほかの探す場所の 1 つずつ）は同じ番号を使う。もっと新しい検索が始まっていれば false（何も止めない）。
+    // 新しい番号なら、前の検索は途中でやめる。呼び出しが届く順番が入れ替わっても、古い方が新しい方を止めない（足す条件 a）
+    pub fn join(&self, run: u64) -> bool {
+        self.generation.fetch_max(run, Ordering::SeqCst) <= run
+    }
+
+    // 検索 run の途中の記録。新しい検索なら空から始める。もっと新しい検索の記録になっていれば None
+    pub fn progress(&self, run: u64) -> Option<MutexGuard<'_, Progress>> {
+        let mut progress = self.progress.lock().unwrap_or_else(PoisonError::into_inner);
+        if progress.run < run {
+            *progress = Progress {
+                run,
+                ..Progress::default()
+            };
+        }
+        (progress.run == run).then_some(progress)
+    }
+
+    pub fn is_current(&self, generation: u64) -> bool {
         self.generation.load(Ordering::SeqCst) == generation
     }
 
@@ -113,6 +144,26 @@ pub struct SearchResult {
     pub cancelled: bool,
 }
 
+impl SearchResult {
+    fn empty() -> SearchResult {
+        SearchResult {
+            files: Vec::new(),
+            total: 0,
+            truncated: false,
+            skipped: 0,
+            cancelled: false,
+        }
+    }
+
+    // もっと新しい検索が始まっていたので、探さなかった
+    pub fn cancelled() -> SearchResult {
+        SearchResult {
+            cancelled: true,
+            ..SearchResult::empty()
+        }
+    }
+}
+
 // 探す式を作る。正規表現でなければ文字どおりに探す。単語単位は \b で囲む
 pub fn build_regex(query: &SearchQuery) -> Result<Regex, String> {
     if query.pattern.is_empty() {
@@ -155,64 +206,117 @@ pub fn search(
     control: &SearchControl,
     generation: u64,
 ) -> SearchResult {
-    let mut result = SearchResult {
-        files: Vec::new(),
-        total: 0,
-        truncated: false,
-        skipped: 0,
-        cancelled: false,
-    };
-    walk(root, "", regex, control, generation, &mut result);
-    result
+    let mut walk = Walk::new(root, regex, control, generation, MAX_MATCHES);
+    walk.folder("", &mut |_, _| Step::Enter);
+    walk.result
 }
 
-// フォルダの中を名前の順にたどる（フォルダとファイルを混ぜて、大文字・小文字を区別しない順）。
-// やめるとき（上限・世代が変わった）は false
-fn walk(
-    root: &Path,
-    relative: &str,
-    regex: &Regex,
-    control: &SearchControl,
+// たどる途中で、フォルダ・ファイルごとにどうするか
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    Enter,
+    Skip,
+    Stop,
+}
+
+// 1 つのフォルダ（root）の中を探す。どこを飛ばし、どこでやめるかは、呼ぶ側が決める（「ほかの探す場所」。Phase 44）。
+// 読まないもの（SKIPPED_DIRS・リンク・大きすぎるファイルなど）の決まりは、いつも同じ
+pub struct Walk<'a> {
+    root: &'a Path,
+    regex: &'a Regex,
+    control: &'a SearchControl,
     generation: u64,
-    result: &mut SearchResult,
-) -> bool {
-    let Ok(entries) = fs::read_dir(root.join(relative)) else {
-        return true;
-    };
-    let mut entries: Vec<_> = entries.flatten().collect();
-    entries.sort_by_key(|entry| entry.file_name().to_string_lossy().to_lowercase());
-    for entry in entries {
-        if !control.is_current(generation) {
-            result.cancelled = true;
-            return false;
-        }
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let path = if relative.is_empty() {
-            name.clone()
-        } else {
-            format!("{relative}/{name}")
-        };
-        // file_type はリンクをたどらない。リンクは飛ばす
-        let Ok(kind) = entry.file_type() else {
-            continue;
-        };
-        if kind.is_dir() {
-            if SKIPPED_DIRS.contains(&name.as_str()) {
-                continue;
-            }
-            if !walk(root, &path, regex, control, generation, result) {
-                return false;
-            }
-        } else if kind.is_file() && !search_file(root, &path, regex, result) {
-            result.truncated = true;
-            return false;
+    // 当たりの上限
+    limit: usize,
+    pub result: SearchResult,
+}
+
+impl<'a> Walk<'a> {
+    pub fn new(
+        root: &'a Path,
+        regex: &'a Regex,
+        control: &'a SearchControl,
+        generation: u64,
+        limit: usize,
+    ) -> Walk<'a> {
+        Walk {
+            root,
+            regex,
+            control,
+            generation,
+            limit,
+            result: SearchResult::empty(),
         }
     }
-    true
+
+    // フォルダの中を名前の順にたどる（フォルダとファイルを混ぜて、大文字・小文字を区別しない順）。
+    // step には、実際の場所と、フォルダかを渡す。やめるとき（上限・世代が変わった・step が Stop）は false
+    pub fn folder(&mut self, relative: &str, step: &mut dyn FnMut(&Path, bool) -> Step) -> bool {
+        let Ok(entries) = fs::read_dir(self.root.join(relative)) else {
+            return true;
+        };
+        let mut entries: Vec<_> = entries.flatten().collect();
+        entries.sort_by_key(|entry| entry.file_name().to_string_lossy().to_lowercase());
+        for entry in entries {
+            if !self.control.is_current(self.generation) {
+                self.result.cancelled = true;
+                return false;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let path = if relative.is_empty() {
+                name.clone()
+            } else {
+                format!("{relative}/{name}")
+            };
+            // file_type はリンクをたどらない。リンクは飛ばす
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let is_dir = kind.is_dir();
+            if !(is_dir && !SKIPPED_DIRS.contains(&name.as_str()) || kind.is_file()) {
+                continue;
+            }
+            match step(&entry.path(), is_dir) {
+                Step::Enter => {}
+                Step::Skip => continue,
+                Step::Stop => return false,
+            }
+            let go_on = if is_dir {
+                self.folder(&path, step)
+            } else {
+                self.file(&path)
+            };
+            if !go_on {
+                return false;
+            }
+        }
+        true
+    }
+
+    // 1 つのファイルを探す。上限に達したら、途中までの印を付けて false
+    pub fn file(&mut self, relative: &str) -> bool {
+        let go_on = search_file(
+            self.root,
+            relative,
+            self.regex,
+            self.limit,
+            &mut self.result,
+        );
+        if !go_on {
+            self.result.truncated = true;
+        }
+        go_on
+    }
 }
 
 // 1 つのファイルを探す。上限に達したら false
-fn search_file(root: &Path, relative: &str, regex: &Regex, result: &mut SearchResult) -> bool {
+fn search_file(
+    root: &Path,
+    relative: &str,
+    regex: &Regex,
+    limit: usize,
+    result: &mut SearchResult,
+) -> bool {
     let full = root.join(relative);
     let text = match read_text(&full) {
         Some(text) => text,
@@ -234,7 +338,7 @@ fn search_file(root: &Path, relative: &str, regex: &Regex, result: &mut SearchRe
             if found.start() == found.end() {
                 continue;
             }
-            if result.total >= MAX_MATCHES {
+            if result.total >= limit {
                 full_stop = true;
                 break 'lines;
             }
@@ -842,6 +946,26 @@ mod tests {
         assert!(undo_replace(root, &control).is_err());
     }
 
+    // 同じ検索の中の呼び出しは同じ番号で続けられ、古い検索の呼び出しがあとから届いても、新しい検索は止まらない（足す条件 a）
+    #[test]
+    fn an_old_search_never_stops_a_new_one() {
+        let control = SearchControl::default();
+        assert!(control.join(10));
+        control.progress(10).unwrap().total = 3;
+        assert!(control.join(10));
+        assert_eq!(control.progress(10).unwrap().total, 3);
+        // 新しい検索が始まると、古い方だけが止まる
+        assert!(control.join(11));
+        assert!(!control.is_current(10) && control.is_current(11));
+        assert_eq!(control.progress(11).unwrap().total, 0);
+        control.progress(11).unwrap().total = 5;
+        // 古い検索の「次の場所」が、あとから届いた
+        assert!(!control.join(10));
+        assert!(control.is_current(11));
+        assert!(control.progress(10).is_none());
+        assert_eq!(control.progress(11).unwrap().total, 5);
+    }
+
     #[test]
     fn refuses_paths_outside_and_other_roots() {
         let dir = TempDir::new("replace-outside");
@@ -864,6 +988,20 @@ mod tests {
         let result =
             replace_files(&dir.0, &regex, "x", false, &targets, &control, |_| true).unwrap();
         assert_eq!(result.failed.len(), 1);
+        assert_eq!(fs::read_to_string(outside.0.join("o.rs")).unwrap(), "let");
+        // 「ほかの探す場所」のファイルは、絶対パス・タブのキーの形のどちらで渡しても断る（AC44-12）
+        let stamp = || workspace::stamp_of(&outside.0.join("o.rs")).unwrap();
+        let targets = [
+            outside.0.join("o.rs").to_string_lossy().into_owned(),
+            "place://1/o.rs".to_string(),
+        ]
+        .map(|path| ReplaceTarget {
+            path,
+            stamp: stamp(),
+        });
+        let result =
+            replace_files(&dir.0, &regex, "x", false, &targets, &control, |_| true).unwrap();
+        assert_eq!((result.failed.len(), result.replaced), (2, 0));
         assert_eq!(fs::read_to_string(outside.0.join("o.rs")).unwrap(), "let");
         // 別のフォルダでは、元に戻さない
         let targets = [ReplaceTarget {
