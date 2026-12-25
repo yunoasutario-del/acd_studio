@@ -1,6 +1,6 @@
 // 「検索」の中の「ほかの探す場所」（Phase 44。F34）。前もって指定したファイルとフォルダの一覧で、どのフォルダを開いても同じ。
 // 足すのは、Rust 側が出す OS の選ぶ画面から。外しても、本物のファイルは消えない
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   addSearchPlaces,
   removeSearchPlace,
@@ -8,6 +8,7 @@ import {
   type PlaceKind,
   type PlacesView,
 } from "../ipc/search";
+import { enterStep, type EnterEvent } from "./enterRelease";
 import { addedNote } from "./searchPlaces";
 
 type Props = {
@@ -52,6 +53,40 @@ function PlaceList({ view, onChange, onOpen, replacing }: Props) {
       const added = await addSearchPlaces(kind);
       return added && { view: added, note: addedNote(added) };
     });
+
+  // 足すボタン。Enter は、押したときでなく離したときに動かす（押したままの Enter が、選ぶ画面に届かないように）
+  const enterPressed = useRef(false);
+  function onEnter(event: EnterEvent) {
+    const next = enterStep(enterPressed.current, event);
+    enterPressed.current = next.pressed;
+    return next;
+  }
+  function addButton(kind: PlaceKind, label: string) {
+    return (
+      <button
+        type="button"
+        className="search-replace-all"
+        disabled={busy}
+        onClick={() => {
+          onEnter({ type: "leave" });
+          void add(kind);
+        }}
+        onKeyDown={(event) => {
+          if (onEnter({ type: "down", key: event.key, repeat: event.repeat }).prevent) {
+            event.preventDefault();
+          }
+        }}
+        onKeyUp={(event) => {
+          if (onEnter({ type: "up", key: event.key }).open) {
+            void add(kind);
+          }
+        }}
+        onBlur={() => onEnter({ type: "leave" })}
+      >
+        {label}
+      </button>
+    );
+  }
 
   return (
     <div className="search-places">
@@ -118,12 +153,8 @@ function PlaceList({ view, onChange, onOpen, replacing }: Props) {
             </div>
           )}
           <div className="search-places-buttons">
-            <button type="button" className="search-replace-all" disabled={busy} onClick={() => void add("folder")}>
-              フォルダを足す…
-            </button>
-            <button type="button" className="search-replace-all" disabled={busy} onClick={() => void add("file")}>
-              ファイルを足す…
-            </button>
+            {addButton("folder", "フォルダを足す…")}
+            {addButton("file", "ファイルを足す…")}
           </div>
         </>
       )}
