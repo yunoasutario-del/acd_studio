@@ -1446,6 +1446,16 @@ function App() {
     }
   }
 
+  // 「ほかの探す場所」の当たりを押した：読み取り専用のタブで開き、その行・列へ移る（Phase 44。F34 の 6）
+  async function openPlaceMatch(id: number, path: string, line: number, column: number) {
+    setError(null);
+    const key = await tabs.openPlaceFile(id, path);
+    if (key !== null) {
+      revealSeq.current += 1;
+      setReveal({ key, line, column, seq: revealSeq.current });
+    }
+  }
+
   // 置換・元に戻すで書き換えたファイルのうち、開いているタブを読み直す（置換の前に保存してあるので、編集は失われない。D-184）
   async function reloadReplaced(paths: string[]) {
     for (const path of paths) {
@@ -2038,6 +2048,7 @@ function App() {
               request={searchRequest}
               onBeforeSearch={saveBeforeSearch}
               onOpenMatch={(path, line, column) => void openSearchMatch(path, line, column)}
+              onOpenPlaceMatch={(id, path, line, column) => void openPlaceMatch(id, path, line, column)}
               onReplaced={reloadReplaced}
             />
           </PaneBoundary>

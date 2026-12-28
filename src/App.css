@@ -393,6 +393,109 @@ body.dragging-horizontal * {
   text-overflow: ellipsis;
 }
 
+/* ほかの探す場所（Phase 44） */
+.search-places {
+  flex: none;
+}
+
+.search-places-toggle {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 22px;
+  padding: 0 8px 0 4px;
+  border: none;
+  background: none;
+  color: var(--fg-secondary);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.search-places-toggle:hover {
+  background: var(--bg-active-line);
+}
+
+.search-places-list {
+  max-height: 30vh;
+  overflow: auto;
+}
+
+.search-place-row {
+  display: flex;
+  align-items: center;
+  min-height: 22px;
+  padding-left: 14px;
+}
+
+.search-place-label {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.search-place-label input {
+  flex: none;
+  margin: 0;
+}
+
+.search-place-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.search-place-label .search-file-dir.search-error {
+  color: var(--lens-error);
+}
+
+.search-places-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px 12px 6px 18px;
+}
+
+.search-place-group {
+  margin-top: 6px;
+  border-top: 1px solid var(--border);
+}
+
+.search-place-header {
+  color: var(--fg-strong);
+}
+
+/* 探し直しの間の、前の結果。すぐ終わる検索でちらつかないように、少し待ってから薄くする（戻すときはすぐ） */
+.search-summary.old,
+.search-place-group.old .search-summary,
+.search-place-group.old .search-file,
+.search-place-group.old .search-place-header .search-count {
+  opacity: 0.5;
+  transition: opacity 0.1s 0.25s;
+}
+
+/* 見出しの中の「探しています…」。同じわけで、少し待ってから出す（それまでは幅も取らない） */
+.search-place-now {
+  flex: none;
+  max-width: 0;
+  overflow: hidden;
+  color: var(--fg-muted);
+  font-size: 12px;
+  animation: search-place-now 0s 0.25s forwards;
+}
+
+@keyframes search-place-now {
+  to {
+    max-width: 10em;
+    margin-left: 6px;
+  }
+}
+
 .search-hit {
   border-radius: 2px;
   background: var(--search-hit);

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-remove-search-place"
+description = "Enables the remove_search_place command without any pre-configured scope."
+commands.allow = ["remove_search_place"]
+
+[[permission]]
+identifier = "deny-remove-search-place"
+description = "Denies the remove_search_place command without any pre-configured scope."
+commands.deny = ["remove_search_place"]

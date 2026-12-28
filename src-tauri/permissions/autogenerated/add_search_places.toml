@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-add-search-places"
+description = "Enables the add_search_places command without any pre-configured scope."
+commands.allow = ["add_search_places"]
+
+[[permission]]
+identifier = "deny-add-search-places"
+description = "Denies the add_search_places command without any pre-configured scope."
+commands.deny = ["add_search_places"]
