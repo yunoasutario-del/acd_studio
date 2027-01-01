@@ -169,10 +169,13 @@ import BottomRightPanel from "./panels/BottomRightPanel";
 import SubmissionPanel, { upsertSubmission, type SubmitNotice } from "./panels/SubmissionPanel";
 import FollowPanel from "./follow/FollowPanel";
 import {
+  canRefresh,
   followAfterRead,
+  followAutoRead,
   followFromStandings,
   tabOnShowSubmissions,
   type BottomTab,
+  type FollowPlace,
   type FollowState,
 } from "./follow/followView";
 import { copyText } from "./panels/copyText";
@@ -700,6 +703,9 @@ function App() {
   const [followStates, setFollowStates] = useState<Record<string, FollowState>>({});
   // 「追跡」の「更新」で読んでいるコンテスト
   const [followLoading, setFollowLoading] = useState<string | null>(null);
+  // 前に「追跡」の順位表を読み始めた時刻（「更新」と、開き直したときの読み直しで共通。Phase 45）
+  const [followStartedAt, setFollowStartedAt] = useState<number | null>(null);
+  const followStartedRef = useRef<number | null>(null);
   const [submitNotice, setSubmitNotice] = useState<SubmitNotice | null>(null);
   const [copyNote, setCopyNote] = useState<string | null>(null);
   // 提出を送っている間（フォームの読み取り・確認のダイアログ・送信）。押した直後に同期的に立てる
@@ -935,8 +941,15 @@ function App() {
     setBottomTab(tabOnShowSubmissions);
   }
 
-  // 「追跡」の「更新」（Phase 31）：順位表だけを 1 回読む。読めなければ前の表を残す
+  // 「追跡」の「更新」（Phase 31）と、開き直したときの読み直し（Phase 45）：順位表だけを 1 回読む。
+  // 前に読み始めてから 10 秒以内なら読まない。読めなければ前の表を残す
   async function handleFollowRefresh(contest: string) {
+    const now = Date.now();
+    if (!canRefresh(followStartedRef.current, now)) {
+      return;
+    }
+    followStartedRef.current = now;
+    setFollowStartedAt(now);
     setFollowLoading(contest);
     try {
       const outcome = await contestStandings(contest);
@@ -950,6 +963,30 @@ function App() {
       setFollowLoading((current) => (current === contest ? null : current));
     }
   }
+
+  // 「追跡」が見えるようになるたびに、順位表を読み直す（Phase 45。計画書 29 章）。読むかどうかは followAutoRead が決める
+  const followContest = currentProblem?.contest ?? null;
+  const followShown = workArea.bottomRightVisible && bottomTab === "follow";
+  const followPlaceRef = useRef<FollowPlace>({ shown: false, contest: null });
+  useEffect(() => {
+    const previous = followPlaceRef.current;
+    const current = { shown: followShown, contest: followContest };
+    followPlaceRef.current = current;
+    if (
+      followContest !== null &&
+      followAutoRead({
+        previous,
+        current,
+        state: followStates[followContest] ?? null,
+        startedAt: followStartedRef.current,
+        now: Date.now(),
+        loggedIn: session?.loggedIn ?? false,
+        loading: followLoading !== null,
+      })
+    ) {
+      void handleFollowRefresh(followContest);
+    }
+  }, [followShown, followContest]);
 
   // ログインしたら、「追跡」のログインの案内を消す（読み直しはしない。決めたこと 10）
   useEffect(() => {
@@ -2367,6 +2404,7 @@ function App() {
                 state={currentProblem ? (followStates[currentProblem.contest] ?? null) : null}
                 loggedIn={session?.loggedIn ?? false}
                 loading={currentProblem !== null && followLoading === currentProblem.contest}
+                startedAt={followStartedAt}
                 onRefresh={() => {
                   if (currentProblem) {
                     void handleFollowRefresh(currentProblem.contest);
