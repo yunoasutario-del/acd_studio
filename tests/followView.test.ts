@@ -7,6 +7,7 @@ import {
   cellView,
   elapsedText,
   followAfterRead,
+  followAutoRead,
   followFromStandings,
   followGuide,
   groupRankText,
@@ -164,7 +165,7 @@ test("AC31-03：サイドバーの読みの順位表からも表を新しくす�
   });
 });
 
-test("決めたこと 10：「更新」は押してから 10 秒は押せない", () => {
+test("決めたこと 10：「更新」は前に読み始めてから 10 秒は押せない", () => {
   assert.equal(REFRESH_COOLDOWN_MS, 10_000);
   assert.equal(canRefresh(null, 5), true);
   assert.equal(canRefresh(1_000, 1_000 + 9_999), false);
@@ -202,4 +203,72 @@ test("S3-05：予想 perf を出さない理由があれば、「perf」の列�
     showsPerformance(table({ performanceNote: "Rated でないコンテストなので、予想 perf は出しません" })),
     false,
   );
+});
+
+// ---- 自分で読み直すとき（Phase 45。計画書 29 章の AC45-01〜06） ----
+
+const NOW = 1_000_000;
+const HIDDEN = { shown: false, contest: "fake001" };
+const SHOWN = { shown: true, contest: "fake001" };
+
+function read(readAtMs: number): FollowState {
+  return { table: table(), readAtMs, error: null, notStarted: false, notLoggedIn: false };
+}
+
+function auto(overrides: Partial<Parameters<typeof followAutoRead>[0]> = {}): boolean {
+  return followAutoRead({
+    previous: HIDDEN,
+    current: SHOWN,
+    state: read(NOW - 60_000),
+    startedAt: NOW - 60_000,
+    now: NOW,
+    loggedIn: true,
+    loading: false,
+    ...overrides,
+  });
+}
+
+test("「追跡」が見えるようになるたびに読む（AC45-01・02）", () => {
+  assert.equal(auto(), true);
+  // まだ 1 回も読んでいない
+  assert.equal(auto({ state: null, startedAt: null }), true);
+  // 開始前だった・失敗したコンテストも、開き直したら確かめる（開始前に順位表を読まないのは Rust 側）
+  assert.equal(auto({ state: { ...read(0), table: null, readAtMs: null, notStarted: true } }), true);
+  assert.equal(auto({ state: { ...read(NOW - 60_000), error: "偽の失敗" } }), true);
+});
+
+test("見えたままなら、時間がたっても読まない。隠れたときも読まない（AC45-06）", () => {
+  assert.equal(auto({ previous: SHOWN }), false);
+  assert.equal(auto({ previous: SHOWN, current: HIDDEN }), false);
+  assert.equal(auto({ current: HIDDEN }), false);
+});
+
+test("前に読み始めてから 10 秒以内なら読まない（AC45-03）", () => {
+  assert.equal(auto({ startedAt: NOW - REFRESH_COOLDOWN_MS + 1 }), false);
+  assert.equal(auto({ startedAt: NOW - REFRESH_COOLDOWN_MS }), true);
+});
+
+test("サイドバーの読みから 10 秒以内の表があれば読まない（決めたこと 10）", () => {
+  assert.equal(auto({ startedAt: null, state: read(NOW - REFRESH_COOLDOWN_MS + 1) }), false);
+  assert.equal(auto({ startedAt: null, state: read(NOW - REFRESH_COOLDOWN_MS) }), true);
+});
+
+test("読んでいる途中・未ログイン・問題がないときは読まない（AC45-04）", () => {
+  assert.equal(auto({ loading: true }), false);
+  assert.equal(auto({ loggedIn: false }), false);
+  assert.equal(auto({ current: { shown: true, contest: null }, state: null }), false);
+});
+
+test("見えたままコンテストが変わったら、まだ読んでいないときだけ読む（決めたこと 1）", () => {
+  const previous = { shown: true, contest: "fake000" };
+  assert.equal(auto({ previous, state: null }), true);
+  assert.equal(auto({ previous, state: read(NOW - 60_000) }), false);
+  assert.equal(auto({ previous, state: null, startedAt: NOW - 1 }), false);
+  assert.equal(auto({ previous: { shown: true, contest: null }, state: null }), true);
+});
+
+test("読み直しに失敗しても、前の表と読んだ時刻が残る（AC45-05）", () => {
+  const next = followAfterRead(read(NOW), { kind: "failed", message: "偽の失敗" });
+  assert.deepEqual(next.table, table());
+  assert.equal(next.readAtMs, NOW);
 });

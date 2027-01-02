@@ -717,18 +717,24 @@ fn package_dir(root: &Path, target: &Target) -> Result<PathBuf, String> {
 // 通常実行（Phase 2 作業 4）とサンプルテスト（作業 5。test が true）。ビルドと実行が終わるまで返らない。経過は on_event で送る（09 K-07）。
 // パッケージのディレクトリは、作業領域の中にあり Cargo.toml があることを確かめてから使う。
 // cases は、サンプルテストで実行するケースの名前（`sample-N`・`random-N`。1 ケースだけ・失敗したケースだけの再実行。Phase 4a 作業 2）。
-// 終わったら、結果を実行履歴に残す（Phase 4a 作業 4。D-137）。残せなくても実行は失敗にせず、実行ログに知らせる
+// 終わったら、結果を実行履歴に残す（Phase 4a 作業 4。D-137）。残せなくても実行は失敗にせず、実行ログに知らせる。
+// manual が true なら、通常実行の代わりに「自分で入力して実行」（Phase 45。Windows だけ。入力は send_run_input で送る）
 #[tauri::command]
 pub async fn start_run(
     target: Target,
     test: bool,
     cases: Option<Vec<String>>,
+    manual: Option<bool>,
     on_event: tauri::ipc::Channel<RunEvent>,
     app: AppHandle,
     workspace: State<'_, Workspace>,
 ) -> Result<(), String> {
     // ビルドと実行は利用者のコードを動かすので、信頼していない作業領域では拒否する（D-128）
     let root = workspace.trusted_root()?;
+    let manual = manual.unwrap_or(false);
+    if manual && (test || !cfg!(windows)) {
+        return Err(MANUAL_ONLY_ON_WINDOWS.to_string());
+    }
     let dir = package_dir(&root, &target)?;
     // C++ のコンパイラ・AC Library（D-205・D-206）と Python の処理系（D-221）の設定
     let langs = lang_settings_of(&app);
@@ -745,6 +751,10 @@ pub async fn start_run(
     let channel = on_event.clone();
     let runner = app.clone();
     let finish = tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(windows)]
+        if manual {
+            return run::start_manual(dir, target, langs, &runner.state::<RunControl>(), on_event);
+        }
         run::start(
             dir,
             target,
@@ -759,6 +769,43 @@ pub async fn start_run(
     .map_err(|_| "実行できません".to_string())??;
     record_history(&app, &channel, &root, time_ms, package, bin, kind, finish);
     Ok(())
+}
+
+const MANUAL_ONLY_ON_WINDOWS: &str = "「自分で入力して実行」は、Windows の「実行」だけで使えます";
+
+// 「自分で入力して実行」のプログラムに、入力を送る（Phase 45）。id は ManualStarted で届いた番号。
+// 送ったら true、入力の所に来ていないので送らなかったら false（F36 の 8）。終わっていれば・別の実行ならエラー。
+// プログラムに書き込むのは実行の側なので、ここでは待たない。中身はどこにも残さない
+#[tauri::command]
+pub fn send_run_input(
+    id: u64,
+    text: String,
+    control: State<'_, RunControl>,
+) -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        let sent = control.manual_input(id)?.send(&text)?;
+        Ok(sent == crate::manual::Sent::Sent)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (id, text, control);
+        Err(MANUAL_ONLY_ON_WINDOWS.to_string())
+    }
+}
+
+// 「自分で入力して実行」の入力を終える（EOF。Phase 45）
+#[tauri::command]
+pub fn end_run_input(id: u64, control: State<'_, RunControl>) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        control.manual_input(id)?.end()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (id, control);
+        Err(MANUAL_ONLY_ON_WINDOWS.to_string())
+    }
 }
 
 // ランダムテスト（Phase 4b 作業 2。D-143）。ビルドして、生成器・愚直解・解答を繰り返し動かす。終わるまで返らない。

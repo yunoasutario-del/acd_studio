@@ -241,6 +241,7 @@ mod tests {
             },
             elapsed_ms,
             output_left_open: false,
+            manual: false,
         }
     }
 
@@ -305,6 +306,29 @@ mod tests {
         assert!(entries_for(&dir.0, "/ws").unwrap().is_empty());
         assert_eq!(entries_for(&dir.0, "/other").unwrap().len(), 1);
         assert_eq!(clear_for(&dir.0, "/ws").unwrap(), 0);
+    }
+
+    // Phase 45（F36 の 6）：自分で入力した実行は、種類は「実行」のまま、印だけを足す（前の版は知らない種類の行を読めず、
+    // 次に書いたときに消すため）。印のない、前の版の行も読める
+    #[test]
+    fn marks_runs_with_typed_input() {
+        let dir = TempDir::new("typed");
+        let mut typed = ran(34);
+        if let Finish::Ran { manual, .. } = &mut typed {
+            *manual = true;
+        }
+        record(&dir.0, entry(1, "/ws", ran(12))).unwrap();
+        record(&dir.0, entry(2, "/ws", typed)).unwrap();
+        let listed = entries_for(&dir.0, "/ws").unwrap();
+        let json: Vec<_> = listed
+            .iter()
+            .map(|entry| serde_json::to_value(entry).unwrap())
+            .collect();
+        assert_eq!(json.len(), 2);
+        assert_eq!(json[0]["kind"], "run");
+        assert_eq!(json[0]["finish"]["kind"], "ran");
+        assert_eq!(json[0]["finish"]["manual"], true);
+        assert!(json[1]["finish"].get("manual").is_none());
     }
 
     // Phase 43（AC43-12）：計算量の結果が、ファイルを経由しても保たれる。種類の知らない行は、その行だけ読まない

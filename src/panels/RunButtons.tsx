@@ -1,7 +1,8 @@
 import type { StepAction } from "../ipc/debug";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { tipSide, type ButtonView, type debugButtons } from "./runState";
 import { IS_MAC } from "../keybindings";
+import { RUN_MODES, runHint, type RunMode } from "./typedInput";
 
 type Props = {
   run: ButtonView;
@@ -19,6 +20,9 @@ type Props = {
   debugging: ReturnType<typeof debugButtons> | null;
   // 有効なボタンのツールチップに出す実行の対象（例：「abc の a」）
   targetLabel: string | null;
+  // 「実行」の動かし方（Phase 45。F36 の 3）。macOS では選べない
+  runMode: RunMode;
+  onRunMode: (mode: RunMode) => void;
   onRun: () => void;
   onTest: () => void;
   onRandom: () => void;
@@ -74,6 +78,65 @@ function RunButton({
   );
 }
 
+// 「実行」の横の ▾（Phase 45。F36 の 3）。動かし方を選ぶだけで、選んでも始めない（始めるのは「実行」とショートカット）
+function RunModeMenu({ mode, onSelect }: { mode: RunMode; onSelect: (mode: RunMode) => void }) {
+  const [open, setOpen] = useState(false);
+  // 外を押すか Esc で閉じる
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    const close = () => setOpen(false);
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        close();
+      }
+    };
+    window.addEventListener("click", close);
+    window.addEventListener("blur", close);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("click", close);
+      window.removeEventListener("blur", close);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+  return (
+    <span className="run-button-wrap" data-tip={open ? undefined : "「実行」の動かし方を選びます"}>
+      <button
+        type="button"
+        className="run-button run-mode-button"
+        aria-label="「実行」の動かし方"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={(event) => {
+          // 開いたクリックが窓まで届くと、すぐ閉じてしまうので止める
+          event.stopPropagation();
+          setOpen(!open);
+        }}
+      >
+        ▾
+      </button>
+      {open && (
+        <div className="context-menu run-mode-menu" role="menu">
+          {RUN_MODES.map((item) => (
+            <button
+              key={item.mode}
+              type="button"
+              role="menuitemradio"
+              aria-checked={item.mode === mode}
+              onClick={() => onSelect(item.mode)}
+            >
+              {item.mode === mode ? "✓ " : "\u3000 "}
+              {item.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </span>
+  );
+}
+
 // ボタンゾーンの「実行」「サンプルテスト」「ランダムテスト」「計算量」「対話テスト」「デバッグ」「提出」（D-044・D-100・D-143・D-144・D-146・D-148）。
 // デバッグ中は「デバッグ」の位置に、続行／一時停止・ステップオーバー・ステップイン・ステップアウト・停止を並べる
 function RunButtons({
@@ -87,6 +150,8 @@ function RunButtons({
   submitLabel,
   debugging,
   targetLabel,
+  runMode,
+  onRunMode,
   onRun,
   onTest,
   onRandom,
@@ -100,7 +165,14 @@ function RunButtons({
   const hint = targetLabel ? `実行の対象：${targetLabel}` : undefined;
   return (
     <div className="run-buttons">
-      <RunButton view={run} hint={hint} onClick={onRun} />
+      {IS_MAC ? (
+        <RunButton view={run} hint={hint} onClick={onRun} />
+      ) : (
+        <span className="run-with-mode">
+          <RunButton view={run} hint={runHint(runMode, hint)} onClick={onRun} />
+          <RunModeMenu mode={runMode} onSelect={onRunMode} />
+        </span>
+      )}
       <RunButton view={test} hint={hint} onClick={onTest} />
       <RunButton view={random} hint={hint} onClick={onRandom} />
       <RunButton view={complexity} hint={hint} onClick={onComplexity} />

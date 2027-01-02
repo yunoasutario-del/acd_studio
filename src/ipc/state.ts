@@ -23,6 +23,8 @@ export type Layout = {
   pastJoi?: string | null;
   // 右下のパネルだけの幅（px。小さな作業 3。F32）。問題文と同じ幅で動く間は書かない。形が違うときは、Rust 側が使わない
   bottomRightWidth?: number | null;
+  // 「実行」の動かし方（Phase 45。F36 の 3）。「自分で入力して実行」のときだけ "manual"
+  runMode?: string | null;
 };
 
 export type LoadedKeyBinding = {

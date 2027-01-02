@@ -2,7 +2,7 @@
 // 画面の部品（FollowPanel.tsx）と App から使う小さな関数。tests/followView.test.ts で確かめる
 import type { CellState, FollowCell, FollowOutcome, FollowRow, FollowTable, StandingsOutcome } from "../ipc/submit";
 
-// 「更新」を押してから、次に押せるまで（決めたこと 10）
+// 順位表を読み始めてから、次に読めるまで（決めたこと 10）。「更新」と、開き直したときの読み直し（Phase 45）で共通
 export const REFRESH_COOLDOWN_MS = 10_000;
 
 // 右下のタブ（決めたこと 5：覚えない。起動したときは「提出結果」）
@@ -67,9 +67,45 @@ export function followFromStandings(
   }
 }
 
-// 「更新」を押せるか（前に押した時刻から 10 秒たったか）
-export function canRefresh(pressedAt: number | null, now: number): boolean {
-  return pressedAt === null || now - pressedAt >= REFRESH_COOLDOWN_MS;
+// 「更新」を押せるか（前に読み始めた時刻から 10 秒たったか）
+export function canRefresh(startedAt: number | null, now: number): boolean {
+  return startedAt === null || now - startedAt >= REFRESH_COOLDOWN_MS;
+}
+
+// 「追跡」が見えているか（右下を開いていて、タブが「追跡」）と、問題文の欄の問題のコンテスト
+export type FollowPlace = { shown: boolean; contest: string | null };
+
+// 「追跡」が見えるようになったとき・見えたままコンテストが変わったときに、順位表を自分で読むか
+// （Phase 45。計画書 29 章。Phase 31 の決めたこと 10 を変えた）。決まった間隔では読まない。
+// 始まる前なら順位表を読まないことは、「更新」と同じく Rust 側が決める
+export function followAutoRead({
+  previous,
+  current,
+  state,
+  startedAt,
+  now,
+  loggedIn,
+  loading,
+}: {
+  previous: FollowPlace;
+  current: FollowPlace;
+  // current のコンテストの、今出している表
+  state: FollowState | null;
+  // 前に読み始めた時刻（「更新」も含む）
+  startedAt: number | null;
+  now: number;
+  loggedIn: boolean;
+  loading: boolean;
+}): boolean {
+  if (!current.shown || current.contest === null || !loggedIn || loading || !canRefresh(startedAt, now)) {
+    return false;
+  }
+  const readAt = state?.readAtMs ?? null;
+  if (!previous.shown) {
+    // サイドバーの「コンテスト」の読みで届いたばかりの表があれば、読み直さない
+    return canRefresh(readAt, now);
+  }
+  return previous.contest !== current.contest && readAt === null;
 }
 
 // 「提出結果」を出すとき（提出・送らなかったとき）のタブ（AC31-07。決めたこと 7）

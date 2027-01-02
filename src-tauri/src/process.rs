@@ -246,7 +246,7 @@ fn reap(pid: libc::pid_t) -> Result<(std::process::ExitStatus, Option<u64>), Str
 // Windows：終わるのを待って終了コードを受け取り、Job の記録を忘れる（Job は kill_group で閉じてある）。
 // 最大使用メモリは、終わったあとの PeakWorkingSetSize（直接の子だけ。起動したときのハンドルの写しで読む。段階 2 S4）
 #[cfg(windows)]
-fn reap(pid: Pid) -> Result<(std::process::ExitStatus, Option<u64>), String> {
+pub(crate) fn reap(pid: Pid) -> Result<(std::process::ExitStatus, Option<u64>), String> {
     use std::os::windows::process::ExitStatusExt;
     let code = crate::win::wait_for_exit(pid as u32);
     let max_rss = crate::win::release_job(pid as u32);

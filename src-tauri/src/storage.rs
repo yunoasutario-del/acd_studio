@@ -72,6 +72,23 @@ pub struct Layout {
         skip_serializing_if = "Option::is_none"
     )]
     pub bottom_right_width: Option<f64>,
+    // 「実行」の ▾ で選んだ動かし方（Phase 45。F36 の 3）。"manual"（自分で入力して実行）のときだけ書き、
+    // ないとき・ほかの値のときは None（input.txt で実行）
+    #[serde(
+        default,
+        deserialize_with = "lenient_run_mode",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub run_mode: Option<String>,
+}
+
+// 動かし方を読む。どんな値でも読み、"manual" だけを残す
+fn lenient_run_mode<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok((value == "manual").then(|| "manual".to_string()))
 }
 
 // bottomRightWidth の上限（px）
@@ -1353,6 +1370,7 @@ mod tests {
                 settings_tab_active: true,
                 past_joi: Some("ho".to_string()),
                 bottom_right_width: Some(520.0),
+                run_mode: Some("manual".to_string()),
             },
             workspace: Some(PathBuf::from("/tmp/ws")),
             tabs: vec!["src/main.rs".to_string()],
@@ -1536,6 +1554,38 @@ mod tests {
         assert_eq!(state.tabs, vec!["src/main.rs".to_string()]);
         let again = serde_json::to_value(&state).unwrap();
         assert!(again["layout"].get("bottomRightWidth").is_none());
+    }
+
+    // Phase 45（F36 の 3）：「実行」の動かし方（runMode）を書いて読める。ない・形が違うときは None になり、
+    // state.json 全体は読める（退避しない）
+    #[test]
+    fn keeps_the_run_mode_and_ignores_bad_values() {
+        for (written, expected) in [
+            (Some(serde_json::json!("manual")), Some("manual")),
+            (None, None),
+            (Some(serde_json::json!("input")), None),
+            (Some(serde_json::json!(1)), None),
+            (Some(serde_json::json!(null)), None),
+            (Some(serde_json::json!(["manual"])), None),
+        ] {
+            let dir = TempDir::new("state-run-mode");
+            ensure_dir(&dir.0).unwrap();
+            let mut value = serde_json::to_value(sample_state()).unwrap();
+            let layout = value["layout"].as_object_mut().unwrap();
+            layout.remove("runMode");
+            if let Some(written) = &written {
+                layout.insert("runMode".to_string(), written.clone());
+            }
+            fs::write(dir.0.join(STATE_FILE), value.to_string()).unwrap();
+            let Ok(Loaded::Ok(state)) = load_state(&dir.0) else {
+                panic!("読めない：{written:?}");
+            };
+            assert_eq!(state.layout.run_mode.as_deref(), expected, "{written:?}");
+            save_state(&dir.0, &state).unwrap();
+            let saved: serde_json::Value =
+                serde_json::from_slice(&fs::read(dir.0.join(STATE_FILE)).unwrap()).unwrap();
+            assert_eq!(saved["layout"]["runMode"].as_str(), expected, "{written:?}");
+        }
     }
 
     // S3-14・F32 の 7：bottomRightWidth の形が違っても（数でない・0 以下・10000 より大きい）、state.json 全体は読め（退避しない）、

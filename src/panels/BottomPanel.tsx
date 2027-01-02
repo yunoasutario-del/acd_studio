@@ -8,6 +8,8 @@ import TestResults, { type TestState } from "./TestResults";
 import AddCaseForm from "./AddCaseForm";
 import DebugConsole from "./DebugConsole";
 import type { ConsoleEntry } from "./debugView";
+import ManualInputBar from "./ManualInputBar";
+import type { TypedRun } from "./typedInput";
 import type { HistoryEntry } from "../ipc/history";
 
 // 下部パネルのタブ（原典 §4.7、D-043）。デバッグコンソールは Phase 5 作業 3（D-146 2.8）
@@ -31,6 +33,9 @@ type Props = {
   lspStatus: { text: string; failed: boolean } | null;
   // 実行ログ。null ならまだ実行していない
   log: LogEntry[] | null;
+  // 動いている「自分で入力して実行」（Phase 45）。null なら入力欄を出さない
+  typedRun: TypedRun | null;
+  onSendInput: () => void;
   diagnostics: Diagnostic[] | null;
   // サンプルテストの結果。null ならまだ実行していない
   testState: TestState | null;
@@ -198,6 +203,8 @@ function BottomPanel({
   targetLabel,
   lspStatus,
   log,
+  typedRun,
+  onSendInput,
   diagnostics,
   testState,
   onOpenLocation,
@@ -346,6 +353,9 @@ function BottomPanel({
           <div className="panel-empty">まだ実行していません</div>
         )}
       </div>
+      {typedRun && (
+        <ManualInputBar key={typedRun.id} run={typedRun} hidden={selected !== "log"} onSend={onSendInput} />
+      )}
     </>
   );
 }

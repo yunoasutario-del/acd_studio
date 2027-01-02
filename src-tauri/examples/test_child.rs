@@ -16,6 +16,11 @@
 // - expect:文字列 … 1 行読み、違えば（EOF も）1 で終わる
 // - double … 1 行読み、数の 2 倍を書く
 // - echo-lines … EOF まで、読んだ行をそのまま書く
+// - prompt:文字列 … 改行を付けずに書く（Phase 45）
+// - word … 空白で区切った 1 語を読み、`<語>` と 1 行書く。語のすぐあとの 1 文字まで読む。EOF なら何も書かない（Phase 45）
+// - skip-word … 1 語を読むだけ（Phase 45）
+// - describe:パス … 残りの手順の文字・作業フォルダ・環境変数を、パスのファイルに書く（Phase 45。起動のしかたを比べるため）
+// - crt-marks:パス … C のランタイムへ渡された印（STARTUPINFO の lpReserved2）の大きさと、標準入出力の印を書く（Windows だけ。Phase 45）
 // - ask:N … 0 から N-1 まで「書いて 1 行読む」を繰り返す
 // - close-stdout … 標準出力を閉じる（相手には EOF が届く。このあとは標準出力に書かない）
 // - touch:パス … パスに空のファイルを作る（ほかのプロセスに順番を知らせる印。テストが片付ける）
@@ -97,6 +102,18 @@ fn main() {
                     write(&mut std::io::stdout(), format!("{line}\n").as_bytes());
                 }
             }
+            "prompt" => write(&mut std::io::stdout(), value.as_bytes()),
+            "word" => {
+                if let Some(word) = read_word(&mut input) {
+                    write(&mut std::io::stdout(), format!("<{word}>\n").as_bytes());
+                }
+            }
+            "skip-word" => {
+                read_word(&mut input);
+            }
+            "describe" => describe(value),
+            #[cfg(windows)]
+            "crt-marks" => crt_marks(value),
             "ask" => {
                 for i in 0..number::<u64>(value) {
                     write(&mut std::io::stdout(), format!("{i}\n").as_bytes());
@@ -181,6 +198,67 @@ fn stdio_kinds(path: &str) {
         })
         .collect();
     std::fs::write(path, kinds.join(" "))
+        .unwrap_or_else(|error| fail(&format!("{path} を作れません：{error}")));
+}
+
+// 空白を読み飛ばして、次の空白までを読む（空白も 1 文字読む。C++ の cin >> と違い、読んだ空白は戻さない）
+fn read_word(input: &mut impl Read) -> Option<String> {
+    let mut word = Vec::new();
+    let mut byte = [0u8; 1];
+    while let Ok(1) = input.read(&mut byte) {
+        if !byte[0].is_ascii_whitespace() {
+            word.push(byte[0]);
+        } else if !word.is_empty() {
+            break;
+        }
+    }
+    (!word.is_empty()).then(|| String::from_utf8_lossy(&word).into_owned())
+}
+
+// 引数・作業フォルダ・環境変数（Phase 45）
+fn describe(path: &str) {
+    let arguments: Vec<_> = std::env::args_os().skip(2).collect();
+    let mut variables: Vec<_> = std::env::vars_os().collect();
+    variables.sort();
+    let text = format!(
+        "{arguments:?}\n{:?}\n{variables:?}\n",
+        std::env::current_dir()
+    );
+    std::fs::write(path, text)
+        .unwrap_or_else(|error| fail(&format!("{path} を作れません：{error}")));
+}
+
+// C のランタイムへ渡された印（Phase 45）。`大きさ 印 印 印` の形で書く。渡されていなければ 0 だけ
+#[cfg(windows)]
+fn crt_marks(path: &str) {
+    use std::ffi::c_void;
+    // STARTUPINFOW。使う所のほかは、大きさだけを合わせる
+    #[repr(C)]
+    struct StartupInfo {
+        size: u32,
+        names: [*mut c_void; 3],
+        numbers: [u32; 8],
+        show: u16,
+        reserved_size: u16,
+        reserved: *const u8,
+        handles: [*mut c_void; 3],
+    }
+    unsafe extern "system" {
+        fn GetStartupInfoW(info: *mut StartupInfo);
+    }
+    // SAFETY: ゼロで初期化してよい構造体に書き込んでもらい、大きさの中だけを読む
+    let text = unsafe {
+        let mut info: StartupInfo = std::mem::zeroed();
+        GetStartupInfoW(&mut info);
+        let mut text = info.reserved_size.to_string();
+        if info.reserved_size >= 7 {
+            for at in 4..7 {
+                text.push_str(&format!(" {:02x}", *info.reserved.add(at)));
+            }
+        }
+        text
+    };
+    std::fs::write(path, text)
         .unwrap_or_else(|error| fail(&format!("{path} を作れません：{error}")));
 }
 

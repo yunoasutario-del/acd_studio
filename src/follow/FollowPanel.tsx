@@ -1,7 +1,7 @@
 // 右下の「追跡」のタブ（Phase 31。元の版の D-253・D-254。docs/windows-features-plan.md 13 章）。
 // 問題文の欄の問題のコンテストについて、自分と追跡するユーザーの順位・得点・問題ごとの AC 状況・予想 perf（小さな作業 3。いちばん右の列）を、順位表から出す。
-// 読むのは「更新」（順位表だけを 1 回。押してから 10 秒は押せない）と、サイドバーの「コンテスト」の読み（App が結果を渡す）のときだけ。
-// タブを開いただけでは読まない（決めたこと 10）。並びと「#」は Rust 側が決める（D-254）
+// 読むのは「更新」（順位表だけを 1 回。読み始めてから 10 秒は押せない）と、サイドバーの「コンテスト」の読み（App が結果を渡す）と、
+// タブを開き直したとき（Phase 45。App が followAutoRead で決める）だけ。並びと「#」は Rust 側が決める（D-254）
 import { useEffect, useState } from "react";
 import { ratingColor } from "../sidebar/standingsView";
 import {
@@ -29,6 +29,8 @@ type Props = {
   loggedIn: boolean;
   // 「更新」で読んでいる
   loading: boolean;
+  // 前に順位表を読み始めた時刻（10 秒の待ちに使う。App が持ち、開き直したときの読み直しと共通）
+  startedAt: number | null;
   onRefresh: () => void;
   onLogin: () => void;
   onOpenSettings: () => void;
@@ -39,32 +41,21 @@ function clock(ms: number): string {
   return [date.getHours(), date.getMinutes(), date.getSeconds()].map((n) => String(n).padStart(2, "0")).join(":");
 }
 
-function FollowPanel({ contest, state, loggedIn, loading, onRefresh, onLogin, onOpenSettings }: Props) {
-  // 最後に「更新」を押した時刻（10 秒の待ちに使う。アプリを開いている間だけ）
-  const [pressedAt, setPressedAt] = useState<number | null>(null);
+function FollowPanel({ contest, state, loggedIn, loading, startedAt, onRefresh, onLogin, onOpenSettings }: Props) {
   const [, setTick] = useState(0);
 
   // 待ちが終わったら、ボタンを押せるように描き直す
   useEffect(() => {
-    if (pressedAt === null) {
+    if (startedAt === null) {
       return;
     }
-    const left = pressedAt + REFRESH_COOLDOWN_MS - Date.now();
+    const left = startedAt + REFRESH_COOLDOWN_MS - Date.now();
     if (left <= 0) {
       return;
     }
     const timer = setTimeout(() => setTick((n) => n + 1), left);
     return () => clearTimeout(timer);
-  }, [pressedAt]);
-
-  function refresh() {
-    const now = Date.now();
-    if (!canRefresh(pressedAt, now)) {
-      return;
-    }
-    setPressedAt(now);
-    onRefresh();
-  }
+  }, [startedAt]);
 
   if (!contest) {
     return (
@@ -77,7 +68,7 @@ function FollowPanel({ contest, state, loggedIn, loading, onRefresh, onLogin, on
   }
 
   const table = state?.table ?? null;
-  const waiting = !canRefresh(pressedAt, Date.now());
+  const waiting = !canRefresh(startedAt, Date.now());
   const showLogin = state?.notLoggedIn || (!loggedIn && table === null);
   const guide = table ? followGuide(table) : null;
   const showPerformance = table !== null && showsPerformance(table);
@@ -92,8 +83,8 @@ function FollowPanel({ contest, state, loggedIn, loading, onRefresh, onLogin, on
           type="button"
           className="contest-refresh"
           disabled={loading || waiting}
-          title={waiting ? "押してから 10 秒は押せません" : "順位表を読み直します"}
-          onClick={refresh}
+          title={waiting ? "前に読み始めてから 10 秒は押せません" : "順位表を読み直します"}
+          onClick={onRefresh}
         >
           更新
         </button>
@@ -112,9 +103,9 @@ function FollowPanel({ contest, state, loggedIn, loading, onRefresh, onLogin, on
           順位表：{state.error}
         </p>
       )}
-      {!state && !showLogin && (
+      {!state && !showLogin && !loading && (
         <p className="contest-note">
-          「更新」を押すと、順位表を読みます（サイドバーの「コンテスト」で読んだときも、ここが新しくなります）。
+          「更新」を押すか、「追跡」を開き直すと、順位表を読みます（サイドバーの「コンテスト」で読んだときも、ここが新しくなります）。
         </p>
       )}
       {guide && (

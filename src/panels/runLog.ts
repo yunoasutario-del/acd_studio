@@ -2,6 +2,7 @@
 import { exitLabel, type Finish, type LogKind } from "../ipc/run";
 import { describeMeasured } from "./complexityView";
 import { exitText } from "./debugView";
+import { ranTime } from "./typedInput";
 
 // lsp は rust-analyzer の状態・失敗の理由・標準エラー（画面で足す行。Phase 3b-2 作業 3。D-130）
 export type LogEntryKind = LogKind | "lsp";
@@ -97,7 +98,7 @@ export function describeFinish(finish: Finish): string {
         : `デバッグが終わりました（${text}）`;
     }
     case "ran": {
-      const time = `実行時間 ${finish.elapsedMs} ms（ローカルの計測）`;
+      const time = ranTime(finish.elapsedMs, finish.manual);
       const outcome = finish.outcome;
       switch (outcome.kind) {
         case "exited":
