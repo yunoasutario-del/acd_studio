@@ -15,6 +15,8 @@ mod input_py;
 mod interactive;
 mod language;
 mod lsp;
+#[cfg(windows)]
+mod manual;
 mod menu;
 mod notify;
 mod open;
@@ -216,6 +218,8 @@ pub fn run() {
             commands::start_complexity,
             commands::start_interactive,
             commands::stop_run,
+            commands::send_run_input,
+            commands::end_run_input,
             commands::start_debug,
             commands::debug_step,
             commands::debug_set_breakpoints,

@@ -52,6 +52,8 @@
     "allow-start-complexity",
     "allow-start-interactive",
     "allow-stop-run",
+    "allow-send-run-input",
+    "allow-end-run-input",
     "allow-start-debug",
     "allow-debug-step",
     "allow-debug-set-breakpoints",

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-send-run-input"
+description = "Enables the send_run_input command without any pre-configured scope."
+commands.allow = ["send_run_input"]
+
+[[permission]]
+identifier = "deny-send-run-input"
+description = "Denies the send_run_input command without any pre-configured scope."
+commands.deny = ["send_run_input"]

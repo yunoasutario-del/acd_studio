@@ -19,6 +19,8 @@ use crate::compare::{self, Mode, TestSettings};
 use crate::cpp::{self, CppSettings};
 use crate::language::LangSettings;
 use crate::language::Language;
+#[cfg(windows)]
+use crate::manual::{self, ManualEvent, ManualInput};
 use crate::process::{self, Limits, OUTPUT_LIMIT, Outcome, RUN_TIME_LIMIT, Side, Stream};
 use crate::python;
 use crate::toolchain::{self, TOOLCHAIN_HINT, Target};
@@ -33,7 +35,11 @@ pub const SEED_RANGE: u64 = 2_000_000_000;
 
 // 実行中の処理の停止の印。IDE 全体で同時に 1 つだけ（D-013）
 #[derive(Default)]
-pub struct RunControl(Mutex<Option<Arc<AtomicBool>>>);
+pub struct RunControl(
+    Mutex<Option<Arc<AtomicBool>>>,
+    // 「自分で入力して実行」の、入力の受け口（Phase 45。Windows だけ）
+    #[cfg(windows)] Mutex<Option<Arc<ManualInput>>>,
+);
 
 // 処理の間だけ持つ印。落ちたときも含めて、手放すと「実行中」を解く
 struct RunGuard<'a>(&'a RunControl);
@@ -63,9 +69,24 @@ impl RunControl {
     }
 
     fn end(&self) {
+        #[cfg(windows)]
+        if let Ok(mut input) = self.1.lock() {
+            *input = None;
+        }
         if let Ok(mut current) = self.0.lock() {
             *current = None;
         }
+    }
+
+    // 番号が id の「自分で入力して実行」の受け口。終わっていれば・別の実行ならエラー
+    #[cfg(windows)]
+    pub fn manual_input(&self, id: u64) -> Result<Arc<ManualInput>, String> {
+        self.1
+            .lock()
+            .ok()
+            .and_then(|input| input.clone())
+            .filter(|input| input.id == id)
+            .ok_or_else(|| manual::ENDED.to_string())
     }
 
     // 実行中の処理を止める（停止の操作、D-009）
@@ -124,6 +145,9 @@ pub enum LogKind {
     Build,
     Stdout,
     Stderr,
+    // 「自分で入力して実行」で送った入力と、使わずに捨てた余りの注意（Phase 45。Windows だけ）
+    Input,
+    Surplus,
 }
 
 // コンパイルエラー・警告（エラー一覧に出す）
@@ -212,6 +236,10 @@ pub enum Finish {
         elapsed_ms: u64,
         // 出力のパイプが閉じなかった（出力の全体を得られなかった）
         output_left_open: bool,
+        // 自分で入力して実行した（Phase 45。F36 の 6）。elapsed_ms は、入力を待った時間を含む。
+        // ふつうの実行では書かない。前の版は、知らない項目を読み飛ばすので、履歴の行は消えない
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        manual: bool,
     },
 }
 
@@ -310,6 +338,17 @@ pub enum RunEvent {
     Debug {
         event: crate::debug::DebugEvent,
     },
+    // 自分で入力して実行（Phase 45）：プログラムを起動した。id は入力を送るときの番号
+    #[cfg(windows)]
+    ManualStarted {
+        id: u64,
+    },
+    // プログラムが入力の所で待っている
+    #[cfg(windows)]
+    ManualWaiting,
+    // 標準入力を閉じた。もう送れない
+    #[cfg(windows)]
+    ManualInputEnded,
     Finished {
         finish: Finish,
     },
@@ -1451,7 +1490,18 @@ fn run_target(
         Ok(result) => result,
         Err(message) => return Finish::Failed { message },
     };
-    match result.outcome {
+    tell_how_it_ended(channel, result.outcome, result.output_left_open);
+    Finish::Ran {
+        outcome: outcome_of(result.outcome),
+        elapsed_ms: millis(result.elapsed),
+        output_left_open: result.output_left_open,
+        manual: false,
+    }
+}
+
+// 止めたとき・出力の全体を得られなかったときの知らせ（通常実行と、自分で入力する実行）
+fn tell_how_it_ended(channel: &Channel<RunEvent>, outcome: Outcome, output_left_open: bool) {
+    match outcome {
         Outcome::Stopped => info(channel, format!("\n止めました。{NOT_CHECKED}\n")),
         Outcome::TimedOut => info(
             channel,
@@ -1469,16 +1519,96 @@ fn run_target(
         ),
         _ => {}
     }
-    if result.output_left_open {
+    if output_left_open {
         info(
             channel,
             "\nプログラムが終わった後も出力が閉じられなかったので、読み取りを打ち切りました。出力の全体は得られていない可能性があります。\n",
         );
     }
+}
+
+// 余りの注意（Phase 45）。長い余りは先頭だけを出す。改行は空白にする
+#[cfg(windows)]
+fn surplus_notice(rest: &[u8]) -> String {
+    const SHOWN: usize = 60;
+    // 表示に使う分だけを読む（UTF-8 は 1 文字が 4 バイトまで）
+    let text = String::from_utf8_lossy(&rest[..rest.len().min(SHOWN * 4 + 4)]);
+    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut short: String = words.chars().take(SHOWN).collect();
+    if words.chars().count() > SHOWN || rest.len() > SHOWN * 4 + 4 {
+        short.push_str(" …");
+    }
+    format!("不正な入力です：{short} は余りました\n")
+}
+
+// 自分で入力して実行の本体（Phase 45。F36）。引数・環境変数・作業フォルダは run_target と同じ
+#[cfg(windows)]
+fn run_manual(
+    dir: &Path,
+    target: &Target,
+    langs: &LangSettings,
+    cancel: &Arc<AtomicBool>,
+    channel: &Channel<RunEvent>,
+    input: &ManualInput,
+) -> Finish {
+    let executable = match prepare(dir, target, true, langs, cancel, channel, |_, _| {
+        Ok(((), Vec::new()))
+    }) {
+        Ok((prepared, ())) => prepared.executable,
+        Err(finish) => return finish,
+    };
+    info(channel, "\n実行しています（自分で入力）…\n");
+    let mut program = executable.command();
+    program.current_dir(dir);
+    toolchain::clear_ide_env(&mut program);
+    let mut stdout_log = Display::new(channel, LogKind::Stdout, "標準出力");
+    let mut stderr_log = Display::new(channel, LogKind::Stderr, "標準エラー");
+    let mut input_log = Display::new(channel, LogKind::Input, "入力");
+    // 注意を行の頭から出すため
+    let mut at_line_start = true;
+    let result = manual::run(&program, input, OUTPUT_LIMIT, cancel, |event| match event {
+        ManualEvent::Started { can_tell } => {
+            if !can_tell {
+                info(channel, "この環境では、余りを見分けられません\n");
+            }
+            send(channel, RunEvent::ManualStarted { id: input.id });
+        }
+        ManualEvent::Output(stream, bytes) => {
+            at_line_start = bytes.ends_with(b"\n");
+            match stream {
+                Stream::Stdout => stdout_log.output(bytes),
+                Stream::Stderr => stderr_log.output(bytes),
+            }
+        }
+        ManualEvent::Input(line) => {
+            at_line_start = line.ends_with(b"\n");
+            input_log.output(line);
+        }
+        ManualEvent::Surplus(rest) => {
+            let start = if at_line_start { "" } else { "\n" };
+            at_line_start = true;
+            send(
+                channel,
+                RunEvent::Log {
+                    kind: LogKind::Surplus,
+                    text: format!("{start}{}", surplus_notice(rest)),
+                },
+            );
+        }
+        ManualEvent::Waiting => send(channel, RunEvent::ManualWaiting),
+        ManualEvent::InputEnded => send(channel, RunEvent::ManualInputEnded),
+    });
+    let result = match result {
+        Ok(result) => result,
+        Err(message) => return Finish::Failed { message },
+    };
+    // 子孫まで止めてから読み切るので、出力が閉じられずに残ることはない
+    tell_how_it_ended(channel, result.outcome, false);
     Finish::Ran {
         outcome: outcome_of(result.outcome),
         elapsed_ms: millis(result.elapsed),
-        output_left_open: result.output_left_open,
+        output_left_open: false,
+        manual: true,
     }
 }
 
@@ -1838,6 +1968,33 @@ pub fn start(
     } else {
         run_target(&dir, &target, &langs, &cancel, &channel)
     };
+    drop(guard);
+    send(
+        &channel,
+        RunEvent::Finished {
+            finish: finish.clone(),
+        },
+    );
+    Ok(finish)
+}
+
+// 自分で入力して実行（Phase 45）を始め、終わるまで待つ。入力は、ManualStarted の番号を付けて RunControl の manual_input に送る
+#[cfg(windows)]
+pub fn start_manual(
+    dir: PathBuf,
+    target: Target,
+    langs: LangSettings,
+    control: &RunControl,
+    channel: Channel<RunEvent>,
+) -> Result<Finish, String> {
+    let cancel = control.begin()?;
+    let guard = RunGuard(control);
+    let input = Arc::new(ManualInput::new());
+    *control
+        .1
+        .lock()
+        .map_err(|_| "実行の状態を読めません".to_string())? = Some(input.clone());
+    let finish = run_manual(&dir, &target, &langs, &cancel, &channel, &input);
     drop(guard);
     send(
         &channel,
@@ -2502,11 +2659,14 @@ mod tests {
             outcome: outcome_of(Outcome::Exited(0)),
             elapsed_ms: 12,
             output_left_open: false,
+            manual: false,
         };
         let json = serde_json::to_value(&finish).unwrap();
         assert_eq!(json["kind"], "ran");
         assert_eq!(json["elapsedMs"], 12);
         assert_eq!(json["outputLeftOpen"], false);
+        // ふつうの実行では書かない（Phase 45）
+        assert!(json.get("manual").is_none());
         // 画面に出す文字も送る（段階 2 S5）
         assert_eq!(json["outcome"]["label"], "終了コード 0");
     }
@@ -3112,5 +3272,161 @@ mod tests {
         assert!(cancel.load(Ordering::SeqCst));
         control.end();
         assert!(control.begin().is_ok());
+    }
+
+    // Phase 45：余りの注意。改行は空白にし、長ければ先頭だけを出す
+    #[cfg(windows)]
+    #[test]
+    fn writes_the_notice_of_what_was_left() {
+        assert_eq!(surplus_notice(b"3"), "不正な入力です：3 は余りました\n");
+        assert_eq!(
+            surplus_notice(b"3 4\n5"),
+            "不正な入力です：3 4 5 は余りました\n"
+        );
+        let long = surplus_notice("あ".repeat(70_000).as_bytes());
+        assert_eq!(
+            long,
+            format!("不正な入力です：{} … は余りました\n", "あ".repeat(60))
+        );
+    }
+
+    // Phase 45：ビルドから終わりまで（AC45-14・26〜29）。起きた順に画面へ届く。input.txt は使わない。動いている間は
+    // 次を始められない。前の実行の番号の入力は、次の実行に入らない。入力の中身は、履歴にもフォルダにも残らない
+    #[cfg(windows)]
+    #[test]
+    fn runs_with_typed_input_from_build_to_history() {
+        use std::sync::atomic::AtomicU64;
+        if crate::cpp::local_gpp_for_test().is_none() {
+            eprintln!("g++.exe がないので飛ばします");
+            return;
+        }
+        struct TempDir(PathBuf);
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let temp = TempDir(
+            std::env::temp_dir().join(format!("atcoder-studio-typed-{}", std::process::id())),
+        );
+        let _ = std::fs::remove_dir_all(&temp.0);
+        std::fs::create_dir_all(temp.0.join("pkg/test")).unwrap();
+        let dir = temp.0.join("pkg").canonicalize().unwrap();
+        std::fs::write(dir.join("test/input.txt"), "111 222\n").unwrap();
+        std::fs::write(
+            dir.join("main.cpp"),
+            "#include <iostream>\nusing namespace std;\nint main(){int a,b;cout<<\"a? \";cin>>a;cout<<\"b? \";cin>>b;cout<<a+b<<endl;}\n",
+        )
+        .unwrap();
+        let target = Target {
+            package: String::new(),
+            bin: "main".to_string(),
+            language: Language::Cpp,
+        };
+        let control = Arc::new(RunControl::default());
+        let first_id = Arc::new(AtomicU64::new(0));
+        for round in 1..=2 {
+            let log = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
+            let (sink, shared, first) = (log.clone(), control.clone(), first_id.clone());
+            let (again_dir, again_target) = (dir.clone(), target.clone());
+            let id = AtomicU64::new(0);
+            let asked = AtomicU64::new(0);
+            let channel = Channel::new(move |body| {
+                let tauri::ipc::InvokeResponseBody::Json(text) = body else {
+                    return Ok(());
+                };
+                let event: serde_json::Value = serde_json::from_str(&text).unwrap();
+                match event["type"].as_str().unwrap() {
+                    "manualStarted" => id.store(event["id"].as_u64().unwrap(), Ordering::SeqCst),
+                    "manualWaiting" => {
+                        let id = id.load(Ordering::SeqCst);
+                        if round == 1 {
+                            first.store(id, Ordering::SeqCst);
+                        } else {
+                            // 前の実行の番号では送れない
+                            let old = first.load(Ordering::SeqCst);
+                            assert!(shared.manual_input(old).is_err());
+                        }
+                        // 動いている間は、次を始められない
+                        let other = start_manual(
+                            again_dir.clone(),
+                            again_target.clone(),
+                            LangSettings::default(),
+                            &shared,
+                            Channel::new(|_| Ok(())),
+                        );
+                        assert_eq!(other.unwrap_err(), "別の処理を実行中です");
+                        let line =
+                            ["40123 777", "2"][asked.fetch_add(1, Ordering::SeqCst) as usize];
+                        let sent = shared.manual_input(id).unwrap().send(line);
+                        assert_eq!(sent, Ok(manual::Sent::Sent));
+                    }
+                    _ => {}
+                }
+                sink.lock().unwrap().push(event);
+                Ok(())
+            });
+            let finish = start_manual(
+                dir.clone(),
+                target.clone(),
+                LangSettings::default(),
+                &control,
+                channel,
+            )
+            .unwrap();
+            assert!(
+                matches!(
+                    &finish,
+                    Finish::Ran {
+                        outcome: RunOutcome::Exited { code: 0, .. },
+                        manual: true,
+                        ..
+                    }
+                ),
+                "{finish:?}"
+            );
+            assert!(!control.running());
+            assert!(
+                control
+                    .manual_input(first_id.load(Ordering::SeqCst))
+                    .is_err()
+            );
+            let log = log.lock().unwrap();
+            // 続けて届いた同じ種類のものは 1 つにまとめる（endl の改行は分かれて届くことがある）
+            let mut shown: Vec<(String, String)> = Vec::new();
+            for event in log
+                .iter()
+                .skip_while(|event| event["type"] != "manualStarted")
+                .filter(|event| event["type"] == "log")
+            {
+                let text = event["text"].as_str().unwrap().replace('\r', "");
+                let kind = event["kind"].as_str().unwrap();
+                match shown.last_mut() {
+                    Some((last, all)) if last == kind => all.push_str(&text),
+                    _ => shown.push((kind.to_string(), text)),
+                }
+            }
+            let expected = [
+                ("stdout", "a? "),
+                ("input", "40123 777\n"),
+                ("surplus", "不正な入力です：777 は余りました\n"),
+                ("stdout", "b? "),
+                ("input", "2\n"),
+                ("stdout", "40125\n"),
+            ];
+            assert_eq!(
+                shown,
+                expected.map(|(kind, text)| (kind.to_string(), text.to_string()))
+            );
+            // 履歴に残すもの（finish）にも、対象のフォルダにも、入力の中身はない
+            let kept = serde_json::to_string(&finish).unwrap();
+            assert!(!kept.contains("40123") && !kept.contains("777"), "{kept}");
+            assert!(kept.contains("\"manual\":true"), "{kept}");
+            let files: Vec<_> = std::fs::read_dir(dir.join("test"))
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            assert_eq!(files, ["input.txt"]);
+        }
     }
 }

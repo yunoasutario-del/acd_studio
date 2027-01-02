@@ -12,15 +12,19 @@
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString, c_void};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
-use std::process::Child;
+use std::process::{Child, Command};
 use std::sync::{Condvar, LazyLock, Mutex, MutexGuard, Once, PoisonError};
 use std::time::{Duration, Instant};
 
+use windows_sys::Wdk::Storage::FileSystem::{
+    FILE_PIPE_LOCAL_INFORMATION, FilePipeLocalInformation, NtQueryInformationFile,
+};
 use windows_sys::Win32::Foundation::{
     CloseHandle, DuplicateHandle, ERROR_NOT_FOUND, ERROR_SUCCESS, FILETIME, GetLastError, HANDLE,
-    INVALID_HANDLE_VALUE, STILL_ACTIVE, SYSTEMTIME, WAIT_OBJECT_0,
+    HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, STILL_ACTIVE, SYSTEMTIME, SetHandleInformation,
+    WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::Credentials::{
     CRED_MAX_CREDENTIAL_BLOB_SIZE, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW,
@@ -35,6 +39,7 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
     TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
+use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION,
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
@@ -42,15 +47,19 @@ use windows_sys::Win32::System::JobObjects::{
     JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
     TerminateJobObject,
 };
+use windows_sys::Win32::System::Pipes::{CreatePipe, PeekNamedPipe};
 use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows_sys::Win32::System::Registry::{
     HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6464KEY, RegGetValueW,
 };
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, INFINITE, OpenProcess, OpenThread,
-    PROCESS_ACCESS_RIGHTS, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-    PROCESS_TERMINATE, PROCESS_VM_READ, ResumeThread, THREAD_SUSPEND_RESUME, TerminateProcess,
-    WaitForSingleObject,
+    CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
+    DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
+    GetExitCodeProcess, GetProcessTimes, INFINITE, InitializeProcThreadAttributeList, OpenProcess,
+    OpenThread, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_ACCESS_RIGHTS, PROCESS_INFORMATION,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, PROCESS_VM_READ,
+    ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, THREAD_SUSPEND_RESUME, TerminateProcess,
+    UpdateProcThreadAttribute, WaitForSingleObject,
 };
 use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
@@ -205,29 +214,41 @@ pub(crate) fn start_all_in_jobs_with(
     children: &[&Child],
     fail: impl Fn(usize, JobStep) -> bool,
 ) -> Result<Instant, (usize, String)> {
+    let children: Vec<(HANDLE, u32)> = children
+        .iter()
+        .map(|child| (child.as_raw_handle() as HANDLE, child.id()))
+        .collect();
+    start_processes_in_jobs(&children, fail)
+}
+
+// 上の本体。children は、まだ開いているプロセスのハンドルと pid（標準ライブラリの Child でない子も入れられるように、
+// Phase 45 で分けた。中身は変えていない）
+fn start_processes_in_jobs(
+    children: &[(HANDLE, u32)],
+    fail: impl Fn(usize, JobStep) -> bool,
+) -> Result<Instant, (usize, String)> {
     // 作った Job のハンドル。作ったらすぐここに入れ、失敗したときは子を止めたあとで閉じる（途中の失敗で先に閉じると、
     // Job に入れたあとの子が KILL_ON_JOB_CLOSE で止まり、終了コードが 0 になる。S5d のテストで見つけた）
     let mut made: Vec<Handle> = Vec::with_capacity(children.len());
     // それぞれの子のプロセスのハンドルの写し
     let mut copies: Vec<Handle> = Vec::with_capacity(children.len());
     let mut start = || {
-        for (index, child) in children.iter().enumerate() {
-            let process = child.as_raw_handle() as HANDLE;
+        for (index, &(process, _)) in children.iter().enumerate() {
             made.push(create_job(&|step| fail(index, step)).map_err(|message| (index, message))?);
             enter_job(&made[index], process, &|step| fail(index, step))
                 .map_err(|message| (index, message))?;
             copies.push(duplicate_process(process).map_err(|message| (index, message))?);
         }
-        let pids: Vec<u32> = children.iter().map(|child| child.id()).collect();
+        let pids: Vec<u32> = children.iter().map(|&(_, pid)| pid).collect();
         resume_threads(&pids, &fail)?;
         Ok(Instant::now())
     };
     match start() {
         Ok(at) => {
             let mut jobs = jobs();
-            for (child, (job, copy)) in children.iter().zip(made.into_iter().zip(copies)) {
+            for (&(_, pid), (job, copy)) in children.iter().zip(made.into_iter().zip(copies)) {
                 jobs.insert(
-                    child.id(),
+                    pid,
                     Job {
                         job: Some(job),
                         process: copy,
@@ -239,10 +260,10 @@ pub(crate) fn start_all_in_jobs_with(
         Err(error) => {
             // すべての子を止める。Job を閉じる前に止める（先に Job を閉じると KILL_ON_JOB_CLOSE で止まり、終了コードが 0 に
             // なる）。Job は、このあと made を捨てるときに閉じる（再開したあとに子が作った孫は、そこで止まる）
-            for child in children {
-                // SAFETY: Child が持つ、まだ開いているプロセスのハンドルを渡す
+            for &(process, _) in children {
+                // SAFETY: 呼び出し側が持つ、まだ開いているプロセスのハンドルを渡す
                 unsafe {
-                    TerminateProcess(child.as_raw_handle() as HANDLE, KILLED_EXIT_CODE);
+                    TerminateProcess(process, KILLED_EXIT_CODE);
                 }
             }
             drop(copies);
@@ -733,6 +754,398 @@ impl Drop for CrashReporterWatch {
             watched().remove(&pid);
         }
     }
+}
+
+// ---- 自分で入力して実行（Phase 45。docs/windows-features-plan.md 29 章） ----
+//
+// 標準入出力はパイプのまま、標準出力と標準エラーだけを、プログラムに端末（文字デバイス）と思わせて起動する。
+// C のランタイム（UCRT・msvcrt）は、起動のときに STARTUPINFO の lpReserved2 から、ファイル記述子の印とハンドルを受け取る。
+// ここで FDEV を付けると _isatty が真になり、printf や cout が端末と同じように、ためずに出す。この形を使うのは manual.rs だけ
+//（今の「実行」・テスト・デバッグは、標準ライブラリの Command のまま。足す条件 g）。
+// 標準ライブラリの Command は lpReserved2 を渡せないので、CreateProcessW を直接呼ぶ。引数・環境変数・作業フォルダの作り方は
+// 標準ライブラリ（1.98.1 の library/std/src/sys/process/windows.rs・args/windows.rs）と同じにする（足す条件 e）
+
+// パイプの大きさ（標準入力・標準出力・標準エラーとも）
+const PIPE_SIZE: u32 = 64 * 1024;
+
+// 標準入力のパイプの、書く側。プログラムが読みに来て待つと、書ける空き（WriteQuotaAvailable）が、読もうとしている大きさだけ
+// 減る。空きが減っているのは、渡したものがまだ残っているか、読みに来て待っているかのどちらか。待っているときに 1 バイトだけ
+// 渡せば、そのバイトはすぐ読む側へ渡って残らないので、減っていれば待っていると分かる（29.2 で試した）
+pub struct InputPipe {
+    file: std::fs::File,
+    full: u32,
+}
+
+impl InputPipe {
+    // 書ける空き。読めなければ None
+    fn quota(&self) -> Option<u32> {
+        // SAFETY: どちらもゼロで初期化してよい C の構造体
+        let mut info: FILE_PIPE_LOCAL_INFORMATION = unsafe { std::mem::zeroed() };
+        let mut status: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
+        // SAFETY: 開いているハンドルと、書き込み先とその大きさを渡す
+        let result = unsafe {
+            NtQueryInformationFile(
+                self.file.as_raw_handle() as HANDLE,
+                &mut status,
+                (&mut info as *mut FILE_PIPE_LOCAL_INFORMATION).cast(),
+                std::mem::size_of::<FILE_PIPE_LOCAL_INFORMATION>() as u32,
+                FilePipeLocalInformation,
+            )
+        };
+        (result == 0).then_some(info.WriteQuotaAvailable)
+    }
+
+    // プログラムが読みに来て待っているか（1 バイトずつ、待っているときだけ渡してきたときに正しい）
+    pub fn reader_waits(&self) -> bool {
+        self.quota().is_some_and(|quota| quota < self.full)
+    }
+
+    pub fn write(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        std::io::Write::write_all(&mut self.file, bytes)
+    }
+}
+
+// パイプを作る（読む側・書く側。どちらも子には受け継がれない）
+fn pipe() -> Result<(std::fs::File, std::fs::File), String> {
+    let (mut read, mut write): (HANDLE, HANDLE) = (std::ptr::null_mut(), std::ptr::null_mut());
+    // SAFETY: 書き込み先を渡す。属性は既定（受け継がない）
+    if unsafe { CreatePipe(&mut read, &mut write, std::ptr::null(), PIPE_SIZE) } == 0 {
+        return Err(last_error("パイプを作れません"));
+    }
+    // SAFETY: 今作った、ほかに持ち主のないハンドル
+    Ok(unsafe {
+        (
+            std::fs::File::from_raw_handle(read.cast()),
+            std::fs::File::from_raw_handle(write.cast()),
+        )
+    })
+}
+
+fn input_pipe() -> Result<(std::fs::File, InputPipe), String> {
+    let (read, file) = pipe()?;
+    let mut input = InputPipe { file, full: 0 };
+    // まだだれも読んでいないので、空きの全部になる。読めないとき（0）は、reader_waits がいつも false になる
+    input.full = input.quota().unwrap_or(0);
+    Ok((read, input))
+}
+
+// 入力の所に来たかを見る方法が、この機械で使えるか。プログラムを動かす前に、アプリの中のパイプで確かめる（足す条件 a）
+pub fn can_tell_waiting() -> bool {
+    use std::io::Read;
+    const LIMIT: Duration = Duration::from_secs(2);
+    let Ok((mut read, mut input)) = input_pipe() else {
+        return false;
+    };
+    let full = input.full;
+    let mut byte = [0u8; 1];
+    // 置いたものの分だけ減り、読むと戻る
+    if full == 0
+        || input.reader_waits()
+        || input.write(b"a").is_err()
+        || input.quota() != Some(full - 1)
+        || read.read_exact(&mut byte).is_err()
+        || input.reader_waits()
+    {
+        return false;
+    }
+    // 読みに来て待つと減り、1 バイト渡すと、すぐ渡って戻る
+    let (sender, done) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buffer = [0u8; 4096];
+        let _ = sender.send(read.read(&mut buffer).ok());
+    });
+    let until = Instant::now() + LIMIT;
+    while !input.reader_waits() {
+        if Instant::now() > until {
+            // 書く側を閉じるので、待っているスレッドは終わる
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    input.write(b"b").is_ok() && !input.reader_waits() && done.recv_timeout(LIMIT) == Ok(Some(1))
+}
+
+// 出力のパイプから、今届いている分だけを読む（待たない）。なければ空。プログラムが閉じていても空
+pub fn read_available(source: &mut std::fs::File) -> Vec<u8> {
+    use std::io::Read;
+    let mut available = 0;
+    // SAFETY: 開いているハンドルと、書き込み先を渡す。中身は読み出さない
+    let peeked = unsafe {
+        PeekNamedPipe(
+            source.as_raw_handle() as HANDLE,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            &mut available,
+            std::ptr::null_mut(),
+        )
+    };
+    if peeked == 0 || available == 0 {
+        return Vec::new();
+    }
+    let mut buffer = vec![0; available as usize];
+    let read = source.read(&mut buffer).unwrap_or(0);
+    buffer.truncate(read);
+    buffer
+}
+
+// 起動した子。pid は、process を持っている間は使い回されない
+pub struct TerminalChild {
+    process: OwnedHandle,
+    pub pid: u32,
+    pub started: Instant,
+    pub stdout: std::fs::File,
+    pub stderr: std::fs::File,
+}
+
+impl TerminalChild {
+    pub fn exited(&self) -> bool {
+        // SAFETY: 開いているプロセスのハンドルを渡す
+        unsafe { WaitForSingleObject(self.process.as_raw_handle() as HANDLE, 0) == WAIT_OBJECT_0 }
+    }
+}
+
+// 引数 1 つを、標準ライブラリと同じ決まりで足す
+fn push_argument(line: &mut Vec<u16>, argument: &OsStr) {
+    const QUOTE: u16 = b'"' as u16;
+    const BACKSLASH: u16 = b'\\' as u16;
+    let bytes = argument.as_encoded_bytes();
+    let quoted = bytes.is_empty() || bytes.iter().any(|byte| matches!(byte, b' ' | b'\t'));
+    if quoted {
+        line.push(QUOTE);
+    }
+    let mut backslashes = 0;
+    for unit in argument.encode_wide() {
+        if unit == BACKSLASH {
+            backslashes += 1;
+        } else {
+            if unit == QUOTE {
+                line.extend(std::iter::repeat_n(BACKSLASH, backslashes + 1));
+            }
+            backslashes = 0;
+        }
+        line.push(unit);
+    }
+    if quoted {
+        line.extend(std::iter::repeat_n(BACKSLASH, backslashes));
+        line.push(QUOTE);
+    }
+}
+
+// 命令の行（終わりに 0 を付ける）。プログラムの名前は、いつも " で囲む
+fn command_line(command: &Command) -> Vec<u16> {
+    let mut line = vec![b'"' as u16];
+    line.extend(command.get_program().encode_wide());
+    line.push(b'"' as u16);
+    for argument in command.get_args() {
+        line.push(b' ' as u16);
+        push_argument(&mut line, argument);
+    }
+    line.push(0);
+    line
+}
+
+// 環境変数の一覧（名前=値 を 0 で区切り、終わりにもう 1 つ 0）。親から受け継いだものに、command の変更を重ねる
+// （名前の大文字と小文字は区別しない）
+fn environment_block(command: &Command) -> Vec<u16> {
+    let upper = |name: &OsStr| name.to_string_lossy().to_uppercase();
+    let mut variables: std::collections::BTreeMap<String, (OsString, OsString)> =
+        std::env::vars_os()
+            .map(|(name, value)| (upper(&name), (name, value)))
+            .collect();
+    for (name, value) in command.get_envs() {
+        let key = upper(name);
+        match value {
+            Some(value) => {
+                // 名前の書き方は、もうあるものを残す（標準ライブラリと同じ）
+                variables
+                    .entry(key)
+                    .or_insert_with(|| (name.to_os_string(), OsString::new()))
+                    .1 = value.to_os_string();
+            }
+            None => {
+                variables.remove(&key);
+            }
+        }
+    }
+    let mut block = Vec::new();
+    for (name, value) in variables.into_values() {
+        block.extend(name.encode_wide());
+        block.push(b'=' as u16);
+        block.extend(value.encode_wide());
+        block.push(0);
+    }
+    if block.is_empty() {
+        block.push(0);
+    }
+    block.push(0);
+    block
+}
+
+// 作業フォルダ。\\?\ の形は作業フォルダに使えないので外す（標準ライブラリと同じ）
+fn working_folder(path: &Path) -> Vec<u16> {
+    let text = path.as_os_str().to_string_lossy();
+    let plain = match text.strip_prefix(r"\\?\") {
+        Some(rest) => match rest.strip_prefix(r"UNC\") {
+            Some(share) => OsString::from(format!(r"\\{share}")),
+            None => OsString::from(rest),
+        },
+        None => path.as_os_str().to_os_string(),
+    };
+    plain.encode_wide().chain([0]).collect()
+}
+
+// 子に渡すハンドルだけを受け継がせるための一覧（同じときに起動したほかの子のパイプを、この子が持たないように）
+struct HandleList {
+    // usize の並びにして、ハンドルと同じ区切りにそろえる
+    buffer: Vec<usize>,
+    _handles: Box<[HANDLE; 3]>,
+}
+
+impl HandleList {
+    fn new(handles: [HANDLE; 3]) -> Result<HandleList, String> {
+        let handles = Box::new(handles);
+        let mut size = 0;
+        // SAFETY: 要る大きさを聞くだけ（失敗が返るが、size に入る）
+        unsafe { InitializeProcThreadAttributeList(std::ptr::null_mut(), 1, 0, &mut size) };
+        let mut buffer = vec![0usize; size.div_ceil(std::mem::size_of::<usize>())];
+        // SAFETY: 聞いた大きさ以上の場所を渡す
+        if unsafe { InitializeProcThreadAttributeList(buffer.as_mut_ptr().cast(), 1, 0, &mut size) }
+            == 0
+        {
+            return Err(last_error("渡すハンドルの一覧を作れません"));
+        }
+        let mut list = HandleList {
+            buffer,
+            _handles: handles,
+        };
+        // SAFETY: 作った一覧に、list と一緒に生きるハンドルの並びを入れる
+        if unsafe {
+            UpdateProcThreadAttribute(
+                list.buffer.as_mut_ptr().cast(),
+                0,
+                PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+                list._handles.as_ptr().cast(),
+                std::mem::size_of_val(&*list._handles),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
+        } == 0
+        {
+            return Err(last_error("渡すハンドルの一覧を作れません"));
+        }
+        Ok(list)
+    }
+}
+
+impl Drop for HandleList {
+    fn drop(&mut self) {
+        // SAFETY: 作り終えた一覧を 1 回だけ片付ける
+        unsafe { DeleteProcThreadAttributeList(self.buffer.as_mut_ptr().cast()) };
+    }
+}
+
+// command を、標準出力と標準エラーを端末と思わせて起動する（子と、標準入力の書く側を返す）。止めたまま起動し、Job に入れてから動かす（process.rs の run と同じ）。
+// どの段階で失敗しても、止まったままのプロセスを残さない。終わったら、process.rs の kill_group と reap で片付ける。
+// fail が true を返した段階で失敗したことにする（テスト用。本番は常に false）
+pub fn spawn_like_terminal(
+    command: &Command,
+    fail: impl Fn(JobStep) -> bool,
+) -> Result<(TerminalChild, InputPipe), String> {
+    const FOPEN: u8 = 0x01;
+    const FPIPE: u8 = 0x08;
+    const FDEV: u8 = 0x40;
+    const FTEXT: u8 = 0x80;
+    let program = Path::new(command.get_program());
+    // 標準ライブラリは、絶対パスでなければ PATH を探し、.bat なら cmd.exe で動かす。この関数はどちらもしない
+    if !program.is_absolute() {
+        return Err("プログラムの場所が絶対パスではありません".to_string());
+    }
+    if program.extension().is_some_and(|extension| {
+        extension.eq_ignore_ascii_case("bat") || extension.eq_ignore_ascii_case("cmd")
+    }) {
+        return Err(".bat・.cmd は「自分で入力して実行」では動かせません".to_string());
+    }
+    let (child_in, stdin) = input_pipe()?;
+    let (stdout, child_out) = pipe()?;
+    let (stderr, child_err) = pipe()?;
+    let ends = [&child_in, &child_out, &child_err].map(|file| file.as_raw_handle() as HANDLE);
+    // 数（4 バイト）・印（1 つ 1 バイト）・ハンドル（1 つ 8 バイト）の順に、すき間なく並べる
+    let mut reserved: Vec<u8> = 3u32.to_ne_bytes().to_vec();
+    reserved.extend([
+        FOPEN | FPIPE | FTEXT,
+        FOPEN | FDEV | FTEXT,
+        FOPEN | FDEV | FTEXT,
+    ]);
+    for end in ends {
+        reserved.extend((end as usize).to_ne_bytes());
+    }
+
+    let application = wide(program);
+    let mut line = command_line(command);
+    let environment = environment_block(command);
+    let folder = command.get_current_dir().map(working_folder);
+    let mut list = HandleList::new(ends)?;
+    // SAFETY: どちらもゼロで初期化してよい C の構造体
+    let mut startup: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
+    let mut made: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+    startup.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
+    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    startup.StartupInfo.hStdInput = ends[0];
+    startup.StartupInfo.hStdOutput = ends[1];
+    startup.StartupInfo.hStdError = ends[2];
+    startup.StartupInfo.cbReserved2 = reserved.len() as u16;
+    startup.StartupInfo.lpReserved2 = reserved.as_mut_ptr();
+    startup.lpAttributeList = list.buffer.as_mut_ptr().cast();
+    for end in ends {
+        // SAFETY: 開いているハンドルを渡す。起動のあと、子の側はすぐ閉じる
+        if unsafe { SetHandleInformation(end, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) } == 0 {
+            return Err(last_error("パイプを子に渡せません"));
+        }
+    }
+    // SAFETY: 文字列はどれも 0 で終わり、渡したものは呼び出しの間ずっと生きている
+    let created = unsafe {
+        CreateProcessW(
+            application.as_ptr(),
+            line.as_mut_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1,
+            CREATE_SUSPENDED
+                | CREATE_NO_WINDOW
+                | CREATE_UNICODE_ENVIRONMENT
+                | EXTENDED_STARTUPINFO_PRESENT,
+            environment.as_ptr().cast(),
+            folder
+                .as_ref()
+                .map_or(std::ptr::null(), |folder| folder.as_ptr()),
+            (&startup as *const STARTUPINFOEXW).cast(),
+            &mut made,
+        )
+    };
+    if created == 0 {
+        return Err(last_error("CreateProcessW に失敗しました"));
+    }
+    // SAFETY: 起動が返した、ほかに持ち主のないハンドル
+    let process = unsafe {
+        drop(OwnedHandle::from_raw_handle(made.hThread.cast()));
+        OwnedHandle::from_raw_handle(made.hProcess.cast())
+    };
+    drop((child_in, child_out, child_err));
+    // 失敗したら、start_processes_in_jobs が子を止める
+    let started =
+        start_processes_in_jobs(&[(made.hProcess, made.dwProcessId)], |_, step| fail(step))
+            .map_err(|(_, message)| message)?;
+    Ok((
+        TerminalChild {
+            process,
+            pid: made.dwProcessId,
+            started,
+            stdout,
+            stderr,
+        },
+        stdin,
+    ))
 }
 
 // ---- 書けるようになるまで待つ（段階 2 S3b。docs/windows-port-plan.md 4.7） ----

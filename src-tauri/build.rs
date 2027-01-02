@@ -49,6 +49,8 @@ fn main() {
             "start_complexity",
             "start_interactive",
             "stop_run",
+            "send_run_input",
+            "end_run_input",
             "start_debug",
             "debug_step",
             "debug_set_breakpoints",
