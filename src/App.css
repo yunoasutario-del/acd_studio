@@ -1326,6 +1326,24 @@ button.breadcrumb:focus-visible {
   border-color: var(--accent-focus);
 }
 
+/* 「実行」と、動かし方を選ぶ ▾（Phase 45）。くっつけて 1 つに見せる */
+.run-with-mode {
+  display: inline-flex;
+}
+
+.run-button.run-mode-button {
+  min-width: 0;
+  margin-left: -1px;
+  padding: 0 5px;
+}
+
+.run-mode-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  width: max-content;
+}
+
 /* 無効なボタン。title のツールチップを出すため disabled にはしない（D-023） */
 .run-button[aria-disabled="true"] {
   color: var(--fg-muted);
@@ -1494,6 +1512,57 @@ button.breadcrumb:focus-visible {
 
 .run-log-stderr {
   color: var(--syntax-function);
+}
+
+/* 自分で入力して実行（Phase 45）：送った入力と、使わずに捨てた余りの注意 */
+.run-log-input {
+  color: var(--accent-focus);
+}
+
+.run-log-surplus {
+  color: var(--verdict-ng);
+  font-weight: bold;
+}
+
+/* 自分で入力して実行の入力欄。「実行ログ」の下に、動いている間だけ出す */
+.manual-input {
+  flex: none;
+  padding: 4px 12px 6px;
+  border-top: 1px solid var(--border);
+}
+
+.manual-input[hidden] {
+  display: none;
+}
+
+.manual-input-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.manual-input textarea {
+  box-sizing: border-box;
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 3px 6px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--bg-base);
+  color: var(--fg-default);
+  font-family: var(--font-code);
+  font-size: var(--font-size-code);
+  resize: none;
+}
+
+.manual-input-note {
+  margin-top: 2px;
+  color: var(--fg-muted);
+  font-size: 12px;
+}
+
+.manual-input-notice {
+  color: var(--verdict-ng);
 }
 
 .diagnostics {

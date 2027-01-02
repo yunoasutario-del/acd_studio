@@ -1,6 +1,7 @@
 import type { HistoryEntry, HistoryKind } from "../ipc/history";
 import { formatMs } from "./complexityView";
 import { describeFinish } from "./runLog";
+import { ranTimeCell } from "./typedInput";
 
 // 下部パネルの「履歴」のタブ（Phase 4a 作業 4。D-137）。今の作業領域の実行履歴を新しい順に並べる
 
@@ -14,6 +15,11 @@ const KIND_LABELS: Record<HistoryKind, string> = {
   submit: "提出",
 };
 
+// 「自分で入力して実行」で動かしたもの（Phase 45。F36 の 6）は、「実行」と分ける。動く前に終わったもの（コンパイルエラーなど）は「実行」
+function kindLabel(entry: HistoryEntry): string {
+  return entry.finish.kind === "ran" && entry.finish.manual ? "実行（自分で入力）" : KIND_LABELS[entry.kind];
+}
+
 // 例：2026-10-23 14:05:09（ローカルの時刻）
 function formatTime(timeMs: number): string {
   const date = new Date(timeMs);
@@ -25,7 +31,7 @@ function formatTime(timeMs: number): string {
 function formatElapsed(entry: HistoryEntry): string {
   const finish = entry.finish;
   if (finish.kind === "ran") {
-    return `${finish.elapsedMs} ms`;
+    return ranTimeCell(finish.elapsedMs, finish.manual);
   }
   if (
     (finish.kind === "tested" ||
@@ -98,7 +104,7 @@ function HistoryView({ entries, onClear, onOpenSubmission, clearBlocked }: Props
               <tr key={`${entry.timeMs}-${index}`}>
                 <td className="history-time">{formatTime(entry.timeMs)}</td>
                 <td>{targetName(entry)}</td>
-                <td>{KIND_LABELS[entry.kind]}</td>
+                <td>{kindLabel(entry)}</td>
                 <td>
                   {describeFinish(entry.finish)}
                   {entry.finish.kind === "submitted" && entry.finish.submissionId !== null && (

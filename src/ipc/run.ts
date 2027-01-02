@@ -3,7 +3,8 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import type { DebugEvent } from "./debug";
 import type { Target } from "./workspace";
 
-export type LogKind = "info" | "build" | "stdout" | "stderr";
+// input・surplus は「自分で入力して実行」で送った入力と、使わずに捨てた余りの注意（Phase 45）
+export type LogKind = "info" | "build" | "stdout" | "stderr" | "input" | "surplus";
 
 export type Diagnostic = {
   level: string;
@@ -79,7 +80,8 @@ export type Finish =
       score: string | null;
       error: string | null;
     }
-  | { kind: "ran"; outcome: RunOutcome; elapsedMs: number; outputLeftOpen: boolean };
+  // manual は「自分で入力して実行」（Phase 45。elapsedMs は入力を待った時間を含む）。ふつうの実行・前の版の実行履歴にはない
+  | { kind: "ran"; outcome: RunOutcome; elapsedMs: number; outputLeftOpen: boolean; manual?: boolean };
 
 // 計算量の 1 つの段（Phase 43。Rust 側は complexity.rs）。割合は 1 / denominator
 export type ComplexityStep = {
@@ -181,20 +183,37 @@ export type RunEvent =
   | { type: "complexityStep"; step: ComplexityStep }
   // デバッグの知らせ（Phase 5。D-146）
   | { type: "debug"; event: DebugEvent }
+  // 自分で入力して実行（Phase 45）：起動した（id は入力を送るときの番号）・入力の所で待っている・標準入力を閉じた
+  | { type: "manualStarted"; id: number }
+  | { type: "manualWaiting" }
+  | { type: "manualInputEnded" }
   | { type: "finished"; finish: Finish };
 
 // ビルドして実行する（test が true ならサンプルテスト）。終わるまで返らない。
 // 経過は onEvent で受け取る（09 K-07：チャンネル）。
-// cases は、サンプルテストで実行するケースの名前（`sample-N`）。渡さなければ全部（Phase 4a 作業 2。D-137）
+// cases は、サンプルテストで実行するケースの名前（`sample-N`）。渡さなければ全部（Phase 4a 作業 2。D-137）。
+// manual が true なら、input.txt の代わりに、sendRunInput で送った入力を渡す（Phase 45。Windows だけ）
 export function startRun(
   target: Target,
   test: boolean,
   onEvent: (event: RunEvent) => void,
   cases?: string[],
+  manual = false,
 ): Promise<void> {
   const channel = new Channel<RunEvent>();
   channel.onmessage = onEvent;
-  return invoke<void>("start_run", { target, test, cases: cases ?? null, onEvent: channel });
+  return invoke<void>("start_run", { target, test, cases: cases ?? null, manual, onEvent: channel });
+}
+
+// 「自分で入力して実行」のプログラムに入力を送る（Phase 45）。id は manualStarted で届いた番号。
+// 入力の所に来ていないので送らなかったら false。終わっていれば誤り
+export function sendRunInput(id: number, text: string): Promise<boolean> {
+  return invoke<boolean>("send_run_input", { id, text });
+}
+
+// 入力を終える（EOF）
+export function endRunInput(id: number): Promise<void> {
+  return invoke<void>("end_run_input", { id });
 }
 
 // 対話テストを始める（Phase 4c 作業 2。D-144）。終わるまで返らない。経過は onEvent で受け取る。

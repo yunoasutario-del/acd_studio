@@ -24,7 +24,7 @@ import {
   toWorkAreaLayout,
   workAreaLayout,
 } from "./layout/workArea";
-import { findCommand, setKeyBindings } from "./keybindings";
+import { findCommand, IS_MAC, setKeyBindings } from "./keybindings";
 import { listen } from "@tauri-apps/api/event";
 import {
   cancelClose,
@@ -124,6 +124,7 @@ import {
 } from "./ipc/problem";
 import { describeAdded } from "./panels/addCase";
 import { appendLog, describeFinish, type LogEntry } from "./panels/runLog";
+import { restoreRunMode, runModeLayout, typedRunAfter, type RunMode, type TypedRun } from "./panels/typedInput";
 import { mergeCase, summarizeCases, summarizeInteractive } from "./panels/testCases";
 import { isReadOnlyKey } from "./editor/readOnlyKey";
 import {
@@ -455,6 +456,9 @@ function App() {
   // 下部パネル（作業 4）
   const [panelTab, setPanelTab] = useState<PanelTab>("log");
   const [runLog, setRunLog] = useState<LogEntry[] | null>(null);
+  // 「実行」の動かし方（Phase 45。F36 の 3。state.json の runMode）と、動いている「自分で入力して実行」（入力欄を出す間だけ）
+  const [runMode, setRunMode] = useState<RunMode>("input");
+  const [typedRun, setTypedRun] = useState<TypedRun | null>(null);
   const [diagnostics, setDiagnostics] = useState<Diagnostic[] | null>(null);
   const [testState, setTestState] = useState<TestState | null>(null);
   // 最後に実行した対象。エラー一覧・実行ログの場所は、この対象のパッケージから探す（Phase 4a 作業 1）
@@ -846,6 +850,7 @@ function App() {
     const updateComplexity = (update: (state: ComplexityState) => ComplexityState) =>
       setTestState((state) => (state?.complexity ? { ...state, complexity: update(state.complexity) } : state));
     const onEvent = (event: RunEvent) => {
+      setTypedRun((run) => typedRunAfter(run, event));
       if (event.type === "log") {
         setRunLog((log) => appendLog(log ?? [], event.kind, event.text));
       } else if (event.type === "diagnostics") {
@@ -870,6 +875,9 @@ function App() {
         } else if (notice.kind === "exited") {
           addConsole("info", `\nプログラムが終わりました（${exitText(notice.code, notice.label) ?? "終了コード 不明"}）\n`);
         }
+      } else if (event.type === "manualStarted" || event.type === "manualWaiting" || event.type === "manualInputEnded") {
+        // 入力欄（上の typedRunAfter）だけが変わる
+        return;
       } else if (event.type === "case") {
         merged = mergeCase(merged, event.result);
         const next = merged;
@@ -916,13 +924,15 @@ function App() {
       } else if (kind === "interactive") {
         await startInteractive(runOn, onEvent, cases);
       } else {
-        await startRun(runOn, test, onEvent, cases);
+        // macOS では runMode がいつも input（restoreRunMode）
+        await startRun(runOn, test, onEvent, cases, kind === "run" && runMode === "manual");
       }
     } catch (e) {
       setRunLog((log) => appendLog(log ?? [], "info", `\n実行できませんでした：${String(e)}\n`));
     } finally {
       runningRef.current = false;
       setRunState("idle");
+      setTypedRun(null);
       if (kind === "debug") {
         debug.end();
       }
@@ -1339,6 +1349,7 @@ function App() {
           setSidebarView(sidebarViewOf(l.sidebarView));
           setCenterTabs(restoreCenterTabs(l));
           setPastJoi(restorePastJoi(l));
+          setRunMode(restoreRunMode(l, IS_MAC));
           setWorkArea(restoreWorkArea(l));
         }
         if (startup.workspaceName) {
@@ -1817,6 +1828,8 @@ function App() {
         ...toLayout(centerTabs),
         // 「JOI」の小分け（Phase 36）。選んだことがなければ書かない
         ...(pastJoi === null ? {} : { pastJoi }),
+        // 「実行」の動かし方（Phase 45）
+        ...runModeLayout(runMode),
       },
       // 読み取り専用のタブ（作業領域の外のソース）は、再起動では戻さない
       tabs.tabs.filter((tab) => !tab.readOnly).map((tab) => tab.path),
@@ -1838,7 +1851,7 @@ function App() {
     }, 500);
     return () => clearTimeout(timer);
     // persistState は上の値だけを使う
-  }, [restored, sidebar, sidebarView, centerTabs, pastJoi, workArea, tabPaths, tabs.activePath, workspaceName]);
+  }, [restored, sidebar, sidebarView, centerTabs, pastJoi, runMode, workArea, tabPaths, tabs.activePath, workspaceName]);
 
   // 過去問・設定のタブ（Phase 24・26）：ファイルのタブが替わった（ファイルを開いた・閉じた）・エラーの場所へ移るときは、
   // ファイルのタブを手前にする。起動したときに戻したタブ（restored と同じ描画で替わる）では替えない
@@ -2183,6 +2196,8 @@ function App() {
             runState === "debugging" && debug.view.phase !== null ? debugButtons(debug.view.phase) : null
           }
           targetLabel={targetLabel}
+          runMode={runMode}
+          onRunMode={setRunMode}
           onRun={() => void handleStart("run")}
           onTest={() => void handleStart("test")}
           onRandom={() => void handleStart("random")}
@@ -2319,6 +2334,8 @@ function App() {
             targetLabel={targetLabel}
             lspStatus={lspLabel}
             log={runLog}
+            typedRun={typedRun}
+            onSendInput={() => setTypedRun((run) => run && { ...run, waiting: false })}
             diagnostics={diagnostics}
             testState={testState}
             onOpenLocation={(file, line, column) => void handleOpenLocation(file, line, column)}
